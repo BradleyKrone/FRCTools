@@ -8,6 +8,7 @@ from ...lib import fusionAddInUtils as futil
 from .shaft_gen import (BEARING_PARTS, ATTR_GROUP, BEARING_RADIUS_TOL_CM, _insert_bearing,
                         _occurrence_bodies_recursive, _circle_radii, _true_face_normal,
                         _native, _world_xform, _world_circle, _hide_joint, _create_shaft,
+                        _selected_entity,
                         SHAFT_HALF_HEX_SPACER, SHAFT_THREE_EIGHTH_SPACER, SHAFT_CUSTOM)
 from .hardware_thumbs import ensure_thumbnails, preview_file
 
@@ -713,6 +714,10 @@ def create_spacers(inputs: adsk.core.CommandInputs, constrain: bool = True,
     picks = _selected_edges(refPointSel) if refPointSel is not None else []
     if not picks:
         picks = [None]
+    # Face 2 too: _hardware_folder below may add the folder occurrence, and that timeline
+    # change empties the live Face 2 selection -- Between Two Faces then built nothing on OK.
+    face2Sel = inputs.itemById('face2_selection')
+    face2 = _selected_entity(face2Sel) if face2Sel is not None else None
 
     design = adsk.fusion.Design.cast(app.activeProduct)
     start_marker = design.timeline.markerPosition
@@ -724,7 +729,8 @@ def create_spacers(inputs: adsk.core.CommandInputs, constrain: bool = True,
     ref_face = None
     for pick in picks:
         face = _create_shaft(inputs, constrain, shaft_type=shaft_type, ref_point_entity=pick,
-                             parent_occ=hw_occ, group_timeline=False, hardware_part=part_name)
+                             parent_occ=hw_occ, group_timeline=False, hardware_part=part_name,
+                             face2_entity=face2)
         if ref_face is None:
             ref_face = face
 

@@ -23,6 +23,24 @@ session.
 
 ## Lessons
 
+### Never call `ui.terminateActiveCommand()` from an MCP script -- it crashed Fusion
+Used to close a Parts Gen dialog an MCP script had opened (so a writing script could run): socket reset, Fusion
+gone. **Fix:** don't open an add-in dialog from MCP unless you can finish it; ask the user to Cancel/OK it instead.
+Library appearances: `Powder Coat (Yellow)` is not in any installed library -- recolor `Paint - Enamel Glossy`.
+`commands/PartsGen/tube_gen.py` (`TUBE_APPEARANCE_NAME`)
+
+### Read *every* selection before the first timeline change -- including in wrapper functions
+Spacer + Between Two Faces vanished on OK: `create_spacers` added the Hardware folder occurrence, then
+`_create_shaft` read Face 2, which had silently dropped to 0 selections (logs "face2 not yet selected, skipping").
+**Fix:** the caller reads all picks (ref point *and* face2) up front and passes the entities down.
+`commands/PartsGen/hardware_gen.py` (`create_spacers`)
+
+### A sub-group won't start collapsed: `isExpanded = False` raises "the group cannot be folded"
+A `GroupCommandInput` nested in another group must stay expanded unless `isEnabledCheckBoxDisplayed` is True.
+**Fix:** to collapse a few inputs, give them their own *top-level* group. A `TriadCommandInput` in a collapsed
+group still draws and drags in the canvas.
+`commands/PartsGen/entry.py` (`_add_dialog_groups`, `move_group`)
+
 ### Reload the add-in from an MCP script instead of asking for Stop -> Run
 **Fix:** `s = [x for x in app.scripts.itemsByName('FRCTools') if x.isAddIn][0]; s.stop(); s.run()`. `run()` is
 queued -- `isRunning` reads False until the script returns; check it in the next call. Then open a dialog with

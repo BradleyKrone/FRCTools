@@ -1,9 +1,7 @@
-=== AutoHole run 2026-09-27T21:53:53 (preview=False) ===
-AutoHole: edge.entityToken=/v4BAAAARlJLZXkAH4sIAAAAAAAA/32PO05EMQxFN0BLR2HRWzh2vlQ0ULAA2pFfPqPpEGIJdKwBiWWwABaG894UMCCkSLk6OfGHgMGBROiRlkCtYEjFoS9ZUFNtqFGJGo/UVYDMnT7NxNmSAz9JhMuPi5v36/vzl7ez/ae+XpnBs64Loce6eFSpjN4vhJpLx0JexIWUcq/bBEWXXsUxttEG+mGzlBI89qSVRw3J/v3fq0jMJaYFJbPaDuJQOQ0c1TniLqFxXWf3IMAUwS5vze2kdTcxRhvgUxBPQf4GCHrb991Tr4fHvmv6rHBrArrjYbhbfYszHNnDpsgfjzPwDLP2D09+eXT0vgDSEOWyzAEAAA==, has_anchor=True, follow_outer=False, hole_diam_cm=0.6747, edge_offset_cm=1.2700, is_fill=True, custom_count=0, spacing_cm=2.5400
-AutoHole: --- single edge row ---
-AutoHole: single-edge row edge.entityToken=/v4BAAAARlJLZXkAH4sIAAAAAAAA/32PO05EMQxFN0BLR2HRWzh2vlQ0ULAA2pFfPqPpEGIJdKwBiWWwABaG894UMCCkSLk6OfGHgMGBROiRlkCtYEjFoS9ZUFNtqFGJGo/UVYDMnT7NxNmSAz9JhMuPi5v36/vzl7ez/ae+XpnBs64Loce6eFSpjN4vhJpLx0JexIWUcq/bBEWXXsUxttEG+mGzlBI89qSVRw3J/v3fq0jMJaYFJbPaDuJQOQ0c1TniLqFxXWf3IMAUwS5vze2kdTcxRhvgUxBPQf4GCHrb991Tr4fHvmv6rHBrArrjYbhbfYszHNnDpsgfjzPwDLP2D09+eXT0vgDSEOWyzAEAAA==
-AutoHole: corner=(8.882e-16,-1.27,0.0), length_in=6.6030, anchor_is_curve_start=True
-AutoHole:   _build_edge_row_line_fill length_in=6.6030 spacing_cm=2.5400 -> count=6, start_offset_cm=1.2700
-AutoHole:   seed cut OK
-AutoHole:   row pattern FAILED, only the seed hole was cut. Error: 2 : InternalValidationError : rectangularPatternFeat
+=== AutoHole run 2026-12-05T22:24:06 (preview=True) ===
+AutoHole: edge.entityToken=/v4BAAAARlJLZXkAH4sIAAAAAAAA/4WRMU4EMQxFOQCHcENpyXY8maSCBjpa2pWTOIgOrTgDJRcAaUvuRUPNDUhmtRIFCCmKX75/LMchEGAIEZSphJQUo3ZH5aBYXBdsZKVyIfHWgIZ3+mmSpEEMOpUIh4/zt/fD7dfr2efV88vlxXDIrGsla1VecDEx1KU5psyExcqSrGdaYzs6Vb2V2DqKxo5qsWKJwsg5UKtrXVVt+mR06u6CxE1RuxBaTIbWPfdcPJv+01MLkmLQhGurNCrEFc06IVNeha23tcj2RoUAQgQjhPHUccYRlhFpCqI8t410G86WncAi4aSE390E3u59t/f68Oi7Zk8G15CGjDyXwA3MCQ+cIBMY7gb+mfx5nY5tbN91ivINy/Zch+4BAAA=, has_anchor=True, follow_outer=False, hole_diam_cm=0.7541, edge_offset_cm=1.2700, is_fill=True, custom_count=0, spacing_cm=2.5400
+AutoHole: --- circular edge ---
+AutoHole: circular edge.entityToken=/v4BAAAARlJLZXkAH4sIAAAAAAAA/4WRMU4EMQxFOQCHcENpyXY8maSCBjpa2pWTOIgOrTgDJRcAaUvuRUPNDUhmtRIFCCmKX75/LMchEGAIEZSphJQUo3ZH5aBYXBdsZKVyIfHWgIZ3+mmSpEEMOpUIh4/zt/fD7dfr2efV88vlxXDIrGsla1VecDEx1KU5psyExcqSrGdaYzs6Vb2V2DqKxo5qsWKJwsg5UKtrXVVt+mR06u6CxE1RuxBaTIbWPfdcPJv+01MLkmLQhGurNCrEFc06IVNeha23tcj2RoUAQgQjhPHUccYRlhFpCqI8t410G86WncAi4aSE390E3u59t/f68Oi7Zk8G15CGjDyXwA3MCQ+cIBMY7gb+mfx5nY5tbN91ivINy/Zch+4BAAA=
+AutoHole:   circular edge radius_in=0.1484 pattern_radius_in=0.6484 is_fill=True custom_count=0 spacing_cm=2.5400 -> count=4
+AutoHole:   ring cut FAILED, skipping. Error: 3 : Could not complete Through All Extrude, body not found to extrude through. Please check extrude inputs/direction.
 AutoHole: run complete

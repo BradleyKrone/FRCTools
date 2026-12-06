@@ -55,6 +55,11 @@ ATTR_CUSTOM_NAME = 'custom_name'
 REF_FACE_APPEARANCE_NAME = 'FRCTools_PartsGen_RefFace'
 REF_FACE_COLOR           = (120, 190, 255)  # light blue
 
+# Every generated tube body is painted Caterpillar yellow, the team's box-tube color
+# (matches the yellow powder coat already used on tubes in team designs).
+TUBE_APPEARANCE_NAME = 'FRCTools_Tube_CatYellow'
+TUBE_COLOR           = (240, 184, 35)
+
 
 # ===========================================================================
 # Helpers
@@ -517,6 +522,13 @@ def _create_tube(inputs: adsk.core.CommandInputs, constrain: bool = True):
             face2_target, custom_len_expr, ext_dir
         )
         body = outer_feat.bodies.item(0)
+
+        # --- Tube color ------------------------------------------------------------
+        try:
+            body.appearance = futil.get_or_create_appearance(
+                design, TUBE_APPEARANCE_NAME, TUBE_COLOR)
+        except Exception:
+            futil.log('PartsGen: failed to color tube body')
 
         # --- Holes on each outer face --------------------------------------------
         try:

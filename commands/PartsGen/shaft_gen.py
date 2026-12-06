@@ -1222,10 +1222,11 @@ _UNSET = object()
 def _create_shaft(inputs: adsk.core.CommandInputs, constrain: bool = True,
                   shaft_type: str = None, ref_point_entity=_UNSET,
                   parent_occ: adsk.fusion.Occurrence = None, group_timeline: bool = True,
-                  hardware_part: str = None):
+                  hardware_part: str = None, face2_entity=_UNSET):
     """Build a shaft (or spacer) from the dialog inputs. Hardware > Spacers calls this once
-    per pick: `shaft_type` overrides the Shaft Type dropdown, `ref_point_entity` the
-    Reference Point pick, `parent_occ` builds it inside that occurrence (the Hardware
+    per pick: `shaft_type` overrides the Shaft Type dropdown, `ref_point_entity` and
+    `face2_entity` the Reference Point / Face 2 picks (read by the caller before it changes
+    the timeline), `parent_occ` builds it inside that occurrence (the Hardware
     folder) instead of the root, `group_timeline=False` leaves grouping to the caller, and
     `hardware_part` is stored so the part reads as Hardware."""
     shaftTypeInp:   adsk.core.DropDownCommandInput  = inputs.itemById('shaft_type')
@@ -1251,7 +1252,8 @@ def _create_shaft(inputs: adsk.core.CommandInputs, constrain: bool = True,
     # as the joint's target when "Create Joint" is checked -- one selection, two roles.
     if ref_point_entity is _UNSET:
         ref_point_entity = _selected_entity(refPointSel)
-    face2_entity      = _selected_entity(face2Sel)
+    if face2_entity is _UNSET:
+        face2_entity = _selected_entity(face2Sel)
 
     # Defensive guard — command_validate_input already blocks these values from the
     # dialog's OK button, but executePreview can call this function with a transient

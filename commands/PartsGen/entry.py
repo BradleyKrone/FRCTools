@@ -325,22 +325,32 @@ def _refresh_bearing_items(bearingEndsInp: adsk.core.DropDownCommandInput, shaft
         bearingEndsInp.listItems.add(name, name == selected, '')
 
 
-def _add_dialog_groups(inputs: adsk.core.CommandInputs):
-    """Add the dialog's three groups and return their child collections.
+def _add_dialog_groups(inputs: adsk.core.CommandInputs, with_move: bool = False):
+    """Add the dialog's groups and return their child collections.
 
     "Part" holds what to build (type, name, size, length); "Placement" holds where it goes
     (joint, reference picks, direction, bearings); "Display" holds preview-only options.
     Inputs live inside the groups, but itemById on the command's top-level inputs still
     finds them -- in inputChanged, though, `args.inputs` is only the changed input's own
     group, so look inputs up from the command instead.
+
+    with_move (create dialog only) also adds a collapsed "Move" group after Placement for
+    the Move triad -- its X/Y/Z + angle boxes are rarely used, and the canvas arrows work
+    with it collapsed. It's top-level because Fusion won't fold a sub-group unless it shows
+    an enable check-box. Returns (part, place, display, move-or-None).
     """
     partGroup = inputs.addGroupCommandInput('part_group', 'Part')
     partGroup.isExpanded = True
     placeGroup = inputs.addGroupCommandInput('placement_group', 'Placement')
     placeGroup.isExpanded = True
+    moveInputs = None
+    if with_move:
+        moveGroup = inputs.addGroupCommandInput('move_group', 'Move')
+        moveGroup.isExpanded = False
+        moveInputs = moveGroup.children
     displayGroup = inputs.addGroupCommandInput('display_group', 'Display')
     displayGroup.isExpanded = True
-    return partGroup.children, placeGroup.children, displayGroup.children
+    return partGroup.children, placeGroup.children, displayGroup.children, moveInputs
 
 
 def _add_pulley_belt_width_input(partInputs: adsk.core.CommandInputs,
@@ -647,7 +657,7 @@ def _add_gear_group(inputs: adsk.core.CommandInputs, visible: bool,
 
 def command_created(args: adsk.core.CommandCreatedEventArgs):
     inputs = args.command.commandInputs
-    partInputs, placeInputs, displayInputs = _add_dialog_groups(inputs)
+    partInputs, placeInputs, displayInputs, moveInputs = _add_dialog_groups(inputs, with_move=True)
 
     # --- Part type -----------------------------------------------------------
     partTypeInp = partInputs.addDropDownCommandInput(
@@ -689,7 +699,8 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
 
     # --- Move (triad; see placement.py) ---------------------------------------
     # Only for parts built at the origin -- shown/hidden by _update_move_visibility.
-    moveTriad = placeInputs.addTriadCommandInput('move_triad', adsk.core.Matrix3D.create())
+    # Lives in the collapsed "Move" group (see _add_dialog_groups).
+    moveTriad = moveInputs.addTriadCommandInput('move_triad', adsk.core.Matrix3D.create())
     moveTriad.tooltip = ('Drag the arrows/rings in the canvas (or type values) to move the '
                          'new part away from the origin before OK.')
     moveTriad.setFullVisibility(True)
@@ -1569,9 +1580,13 @@ def _placed_at_origin(inputs: adsk.core.CommandInputs) -> bool:
 def _update_move_visibility(inputs: adsk.core.CommandInputs):
     """Show the Move triad only for a part that is built at the origin."""
     try:
+        show = _placed_at_origin(inputs)
         triad = inputs.itemById('move_triad')
         if triad is not None:
-            triad.isVisible = _placed_at_origin(inputs)
+            triad.isVisible = show
+        moveGroup = inputs.itemById('move_group')
+        if moveGroup is not None:
+            moveGroup.isVisible = show
     except Exception:
         futil.handle_error('PartsGen move triad visibility', show_message_box=False)
 
@@ -2533,7 +2548,7 @@ def edit_command_created(args: adsk.core.CommandCreatedEventArgs):
 
     # Same three groups as the create dialog (see command_created).
     has_len = not is_pulley and not is_belt and not is_sprocket and not is_chain and not is_gear
-    partInputs, placeInputs, displayInputs = _add_dialog_groups(inputs)
+    partInputs, placeInputs, displayInputs, _ = _add_dialog_groups(inputs)
     inputs.itemById('placement_group').isVisible = has_len
     inputs.itemById('display_group').isVisible = has_len
 
