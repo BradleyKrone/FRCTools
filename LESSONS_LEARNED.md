@@ -340,6 +340,9 @@ Gears/belts/chains always landed in the root even with a sub-assembly active. **
 (returns a root-context proxy; converts a world placement to the parent's frame). Anything that read `worldGeometry` of a
 native entity or treated `transform2.translation` as "moved from 0" must go through the proxy's `transform2`.
 `root.joints.add(...)` with a sub-component active files the joint in that component -- fine, left as is.
+Every generator's top-level occurrence must use it (tube/sprocket/pulley/shaft were missed at first and still landed
+in the root). Confirmed live: with the parent moved+rotated, `comp.sketches.add(root.xYConstructionPlane, proxyOcc)`
+and `comp.sketches.addWithoutEdges(root.xYConstructionPlane)` both still put the part exactly at the world transform.
 `lib/fusionAddInUtils/general_utils.py`, `commands/PartsGen/belt_gen.py` (`_cc_joint_offset_cm`, `_add_cc_joint`)
 
 ### A command dialog's OK/Cancel row can't hold custom buttons
@@ -418,6 +421,20 @@ one. **Fix:** after `add()` compare only the seat's world centre and true normal
 those changed. Into-the-part = minus the rim's flat neighbour face's true normal (native face, `_world_xform`). One cloud
 insert + `occurrences.addExistingComponent(comp, identity)` per extra hole: 4 bearings in ~0.9 s.
 `commands/PartsGen/hardware_gen.py` (`_moved`, `_hole_frame`, `create_hardware`)
+
+### Hardware sometimes came out upside down: read the *part's* seat natively too, and keep the best joint try, not the last
+The hole side was read natively, but the inserted part's seat face was read through its proxy `.geometry` (centre and
+normal). For a second+ copy (`addExistingComponent`) that put `_place` off for 8 of 9 holes; in the live dialog it made
+`_moved` reject every joint ("moved the part every way; kept the last one"), and the last try is `isFlipped=True`.
+**Fix:** `_world_seat` reads `_native(seat)` and maps it through `_world_xform`. `_place` applies its move on top of the
+current `transform2`.
+Bolts still flipped about half the time in the dialog even though the post-add check *passed*, so that check can't be
+trusted there. **Fix:** compute it up front: `isFlipped = part_axis · rim_normal < 0` (part_axis = the part
+geometry's world Z, i.e. seat true normal or the bolt's +Z; rim_normal = `_world_circle(edge)` from native data), and
+the offset sign = sign(out · rim_normal). 96/96 correct first try (bolts + bearings, both rims, offsets ±0.1 in,
+plate 2 levels deep under rotated occurrences), also with the check forced blind. The JointGeometry
+`primaryAxisVector` version of the same formula was wrong for half the rims (deep pick → local axis).
+`commands/PartsGen/hardware_gen.py` (`_world_seat`, `_place`, `_rigid_joint`)
 
 ### `importlib.reload()` of a PartsGen module silently kills its commandTerminated sync hook
 Editing a chain's C-C distance/tooth counts left the sprockets (and chain name) stale. The code was fine: `chain_gen`

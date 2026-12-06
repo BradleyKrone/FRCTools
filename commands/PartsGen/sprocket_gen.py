@@ -590,7 +590,7 @@ def _create_sprocket(inputs: adsk.core.CommandInputs):
     trans    = placement.origin_transform()    # the dialog's Move triad
 
     try:
-        workingOcc = rootComp.occurrences.addNewComponent(trans)
+        workingOcc = futil.add_occurrence_in_active(design, trans)   # root-context proxy
     except RuntimeError:
         futil.popup_error(
             'Cannot create sprocket: this document is in Part Design mode, '

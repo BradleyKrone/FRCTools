@@ -325,13 +325,28 @@ def _hole_frame(edge: adsk.fusion.BRepEdge, flip: bool):
     return center, into, radius
 
 
+def _world_seat(seat_face: adsk.fusion.BRepFace):
+    """(world centre, world true normal) of a flange seat face. Read natively and mapped
+    through `_world_xform`: in the live dialog a proxy's own `.geometry` can come back in its
+    component-native frame (see LESSONS_LEARNED.md), which made `_moved` reject every joint
+    and keep the last, flipped, try."""
+    native = _native(seat_face)
+    xf = _world_xform(seat_face)
+    center = next((adsk.core.Circle3D.cast(e.geometry).center.copy() for e in native.edges
+                   if adsk.core.Circle3D.cast(e.geometry) is not None), native.centroid.copy())
+    normal = _true_face_normal(native)
+    center.transformBy(xf)
+    normal.transformBy(xf)
+    normal.normalize()
+    return center, normal
+
+
 def _place(occ: adsk.fusion.Occurrence, seat_face: adsk.fusion.BRepFace,
            center: adsk.core.Point3D, into: adsk.core.Vector3D):
-    """Move `occ` (at identity, so its seat face reads world) so the seat's centre lands on
-    the hole centre and its true normal points into the part."""
-    source_n  = _true_face_normal(seat_face)
-    source_pt = next((adsk.core.Circle3D.cast(e.geometry).center for e in seat_face.edges
-                      if adsk.core.Circle3D.cast(e.geometry) is not None), seat_face.centroid)
+    """Move `occ` so the seat's centre lands on the hole centre and its true normal points
+    into the part. The move is applied on top of the occurrence's current transform, so it
+    holds whatever frame the part's bodies are nested in."""
+    source_pt, source_n = _world_seat(seat_face)
     xform = adsk.core.Matrix3D.create()
     if source_n.dotProduct(into) < -1 + 1e-9:
         # Exactly opposed -- the rotation axis is ambiguous, so give it one.
@@ -344,35 +359,45 @@ def _place(occ: adsk.fusion.Occurrence, seat_face: adsk.fusion.BRepFace,
     moved = source_pt.copy()
     moved.transformBy(xform)
     xform.translation = moved.vectorTo(center)
-    occ.transform2 = xform
+    placed = occ.transform2
+    placed.transformBy(xform)
+    occ.transform2 = placed
 
 
 def _seat_frame(occ: adsk.fusion.Occurrence):
     """(world centre, world true normal) of the part's flange seat as it sits now."""
-    seat = _find_flange_seat_face(occ)
-    center = next((adsk.core.Circle3D.cast(e.geometry).center for e in seat.edges
-                   if adsk.core.Circle3D.cast(e.geometry) is not None), seat.centroid)
-    return center, _true_face_normal(seat)
+    return _world_seat(_find_flange_seat_face(occ))
 
 
 def _moved(occ: adsk.fusion.Occurrence, center: adsk.core.Point3D,
-           into: adsk.core.Vector3D) -> bool:
-    """True if a joint moved the part's seat off the hole or turned it over. A spin about
-    the hole's axis doesn't count -- the joint is free to re-clock a round part (it
-    snaps it to the hole edge's own X axis)."""
+           into: adsk.core.Vector3D) -> float:
+    """How far a joint moved the part's seat off the hole or turned it over (0 = not at
+    all; see `_rigid_joint`). A spin about the hole's axis doesn't count -- the joint is
+    free to re-clock a round part (it snaps it to the hole edge's own X axis)."""
     now_c, now_n = _seat_frame(occ)
-    return now_c.distanceTo(center) > 1e-4 or now_n.dotProduct(into) < 1 - 1e-6
+    return now_c.distanceTo(center) + (1 - now_n.dotProduct(into))
 
 
 def _rigid_joint(occ: adsk.fusion.Occurrence, part_geometry, edge: adsk.fusion.BRepEdge,
-                 name: str, moved, offset_cm: float = 0.0):
+                 name: str, moved, part_axis: adsk.core.Vector3D, out: adsk.core.Vector3D,
+                 offset_cm: float = 0.0):
     """Rigidly joint `part_geometry()` (a fresh JointGeometry on the part) to the centre of
     the hole rim `edge`, `offset_cm` off it, without moving the part off the placement it
-    was given (already offset). Neither the `isFlipped` nor the offset sign that keeps it
-    can be trusted from a deep pick's joint axes, so add it, and while `moved()` says it
-    shifted, delete it, put the part back and try the next combination."""
+    was given (already offset along `out`, the world direction away from the part).
+
+    The `isFlipped` that keeps it is computed up front from native geometry: the joint
+    aligns the part geometry's Z (`part_axis`, world) with the rim circle's normal, so it
+    flips exactly when those two point opposite ways; the offset runs along the rim's
+    normal. A deep pick's own JointGeometry axes can't be used for this (wrong for half the
+    rims, confirmed live), and checking `moved()` after the add can't be trusted inside the
+    live dialog (it passed parts that came out upside down). `moved()` (an error measure, ~0
+    when the part stayed put) still guards it: while it says the part shifted, the other
+    combinations are tried, and if none stays put the computed one is kept."""
     rootComp = adsk.fusion.Design.cast(app.activeProduct).rootComponent
     placed = occ.transform2
+    _, rim_n = _world_circle(edge)
+    flip0 = part_axis.dotProduct(rim_n) < 0
+    sign0 = 1 if out.dotProduct(rim_n) >= 0 else -1
 
     def _add(is_flipped: bool, offset: float):
         joint_input = rootComp.joints.createInput(
@@ -385,18 +410,22 @@ def _rigid_joint(occ: adsk.fusion.Occurrence, part_geometry, edge: adsk.fusion.B
             joint_input.offset = adsk.core.ValueInput.createByReal(offset)
         return rootComp.joints.add(joint_input)
 
-    signs = (1, -1) if offset_cm else (1,)
-    tries = [(flip, sign * offset_cm) for flip in (False, True) for sign in signs]
+    signs = (sign0, -sign0) if offset_cm else (1,)
+    tries = [(flip, sign * offset_cm) for flip in (flip0, not flip0) for sign in signs]
     joint = None
-    for n, (is_flipped, offset) in enumerate(tries):
+    for is_flipped, offset in tries:
         if joint is not None:
             joint.deleteMe()
             occ.transform2 = placed
         joint = _add(is_flipped, offset)
-        if joint is not None and not moved():
+        if joint is not None and moved() < 1e-4:
             break
-        if n == len(tries) - 1:
-            futil.log(f'PartsGen: {name} joint moved the part every way; kept the last one')
+    else:
+        futil.log(f'PartsGen: {name} joint moved the part every way; kept the computed one')
+        if joint is not None:
+            joint.deleteMe()
+        occ.transform2 = placed
+        joint = _add(*tries[0])
     if joint is None:
         raise RuntimeError('Joints.add returned null')
     joint.name = name
@@ -412,7 +441,7 @@ def _joint(occ: adsk.fusion.Occurrence, edge: adsk.fusion.BRepEdge, name: str,
         occ,
         lambda: adsk.fusion.JointGeometry.createByPlanarFace(
             _find_flange_seat_face(occ), None, adsk.fusion.JointKeyPointTypes.CenterKeyPoint),
-        edge, name, lambda: _moved(occ, center, into), offset_cm)
+        edge, name, lambda: _moved(occ, center, into), into, _flipped(into), offset_cm)
 
 
 # --- Origin mount (bolts, washers, nuts) -----------------------------------
@@ -431,12 +460,13 @@ def _place_origin(occ: adsk.fusion.Occurrence, center: adsk.core.Point3D,
 
 
 def _origin_moved(occ: adsk.fusion.Occurrence, center: adsk.core.Point3D,
-                  out: adsk.core.Vector3D) -> bool:
-    """True if a joint moved the part's origin off `center` or turned its +Z off `out`.
-    A spin about Z doesn't count (the joint re-clocks round parts to the edge's X axis)."""
+                  out: adsk.core.Vector3D) -> float:
+    """How far a joint moved the part's origin off `center` or turned its +Z off `out`
+    (0 = not at all). A spin about Z doesn't count (the joint re-clocks round parts to the
+    edge's X axis)."""
     origin, _, _, z = occ.transform2.getAsCoordinateSystem()
     z.normalize()
-    return origin.distanceTo(center) > 1e-4 or z.dotProduct(out) < 1 - 1e-6
+    return origin.distanceTo(center) + (1 - z.dotProduct(out))
 
 
 def _joint_origin(occ: adsk.fusion.Occurrence, edge: adsk.fusion.BRepEdge, name: str,
@@ -447,7 +477,13 @@ def _joint_origin(occ: adsk.fusion.Occurrence, edge: adsk.fusion.BRepEdge, name:
         occ,
         lambda: adsk.fusion.JointGeometry.createByPoint(
             occ.component.originConstructionPoint.createForAssemblyContext(occ)),
-        edge, name, lambda: _origin_moved(occ, center, out), offset_cm)
+        edge, name, lambda: _origin_moved(occ, center, out), out, out, offset_cm)
+
+
+def _flipped(vector: adsk.core.Vector3D) -> adsk.core.Vector3D:
+    flipped = vector.copy()
+    flipped.scaleBy(-1)
+    return flipped
 
 
 def _offset_point(point: adsk.core.Point3D, direction: adsk.core.Vector3D,

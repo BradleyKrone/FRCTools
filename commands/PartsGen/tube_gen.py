@@ -443,7 +443,7 @@ def _create_tube(inputs: adsk.core.CommandInputs, constrain: bool = True):
     start_marker = design.timeline.markerPosition
     trans        = placement.origin_transform()    # the dialog's Move triad
     try:
-        workingOcc   = rootComp.occurrences.addNewComponent(trans)
+        workingOcc   = futil.add_occurrence_in_active(design, trans)   # root-context proxy
     except RuntimeError:
         futil.popup_error(
             'Cannot create tube: this document is in Part Design mode, '

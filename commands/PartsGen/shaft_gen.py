@@ -1302,7 +1302,7 @@ def _create_shaft(inputs: adsk.core.CommandInputs, constrain: bool = True,
         # The top-level occurrence goes where the dialog's Move triad is (placement.py;
         # identity unless the shaft is built at the origin with no Reference Point).
         if constrain and bearing_part is not None:
-            groupOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
+            groupOcc = futil.add_occurrence_in_active(design, placement.origin_transform())
             groupOcc.component.attributes.add(ATTR_GROUP, ATTR_SHAFT_GROUP, shaft_uid)
             workingOcc = groupOcc.component.occurrences.addNewComponent(
                 trans).createForAssemblyContext(groupOcc)
@@ -1311,7 +1311,7 @@ def _create_shaft(inputs: adsk.core.CommandInputs, constrain: bool = True,
             workingOcc = parent_native.component.occurrences.addNewComponent(
                 placement.origin_transform()).createForAssemblyContext(parent_occ)
         else:
-            workingOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
+            workingOcc = futil.add_occurrence_in_active(design, placement.origin_transform())
     except RuntimeError:
         futil.popup_error(
             'Cannot create shaft: this document is in Part Design mode, '

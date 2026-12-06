@@ -963,12 +963,12 @@ def _create_pulley(inputs: adsk.core.CommandInputs, is_preview: bool = False):
     try:
         # The top-level occurrence goes where the dialog's Move triad is (placement.py).
         if adapter_part is not None and not is_preview:
-            groupOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
+            groupOcc = futil.add_occurrence_in_active(design, placement.origin_transform())
             groupOcc.component.attributes.add(ATTR_GROUP, ATTR_PULLEY_GROUP, pulley_uid)
             workingOcc = groupOcc.component.occurrences.addNewComponent(
                 trans).createForAssemblyContext(groupOcc)
         else:
-            workingOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
+            workingOcc = futil.add_occurrence_in_active(design, placement.origin_transform())
     except RuntimeError:
         _warn('Cannot create pulley: this document is in Part Design mode, '
               'which only supports a single component.\n\n'
