@@ -57,7 +57,7 @@ _edit_ref_entities     = None   # (ref_point, face2) recovered from the edited s
 _edit_belt_entities    = None   # (C-C circle 1, C-C circle 2, offset face) for a belt, same idea
 _edit_chain_entities   = None   # the same three picks for a chain
 _selected_partsgen_occ = None   # currently-selected PartsGen occ; tracked by ui_selection_changed
-_belt_live_preview     = True   # the Timing Belt's "Live Preview" checkbox, kept between dialogs
+_live_preview          = True   # the dialog's "Live Preview" checkbox, kept between dialogs
 
 # ---------------------------------------------------------------------------
 # Apply button -- commit the part and reopen the dialog with the same settings.
@@ -396,25 +396,16 @@ def _add_belt_groups(inputs: adsk.core.CommandInputs, visible: bool,
                      bore_types=(BORE_HALF_HEX, BORE_HALF_HEX),
                      adapters=(False, False),
                      offset_expr: str = '0.251 in',
-                     offset_flange: str = OFFSET_FLANGE_BOTTOM,
-                     live_preview: bool = None):
+                     offset_flange: str = OFFSET_FLANGE_BOTTOM):
     """Add the Timing Belt's "Belt", "Pulleys", "Pulley 1" and "Pulley 2" groups (shared
     by the create and edit dialogs). The one Width dropdown sizes both the belt and its
     generated pulleys, and the pulley options mirror the Timing Pulley part's, with Bore
     and 3D Print Adapter chosen per pulley. command_input_changed shows the groups only
-    for Timing Belt, and the pulley options only with Generate Pulleys on.
-    `live_preview` adds the Live Preview checkbox (None = no checkbox: the edit dialog
-    has no preview)."""
+    for Timing Belt, and the pulley options only with Generate Pulleys on."""
     beltGroup = inputs.addGroupCommandInput('belt_group', 'Belt')
     beltGroup.isExpanded = True
     beltGroup.isVisible  = visible
     beltInputs = beltGroup.children
-
-    if live_preview is not None:
-        livePreviewInp = beltInputs.addBoolValueInput('tb_live_preview', 'Live Preview', True,
-                                                      '', live_preview)
-        livePreviewInp.tooltip = ('Off: nothing is built while you edit -- the belt and its '
-                                  'pulleys are built once on OK. Faster in big assemblies.')
 
     tbCirclesInp = beltInputs.addSelectionInput(
         'tb_pitch_circles', 'End Circles', 'Select a C-C Line or two pitch circles'
@@ -669,6 +660,12 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     partTypeInp.listItems.add(PART_CC_AUTO, False, '')   # Timing Belt / Chain / Gear
     partTypeInp.listItems.add(PART_HARDWARE, False, '')
 
+    # --- Live Preview (every part type; remembered between dialogs) -------------
+    livePreviewInp = partInputs.addBoolValueInput('live_preview', 'Live Preview', True, '',
+                                                  _live_preview)
+    livePreviewInp.tooltip = ('Off: nothing is built while you change settings -- the part is '
+                              'built once on OK or Apply. Use it when a part is slow to build.')
+
     # --- C-C Auto Gen (one C-C line pick; see _handle_cc_auto_pick) -----------
     ccAutoInp = partInputs.addSelectionInput(
         'cc_auto_line', 'C-C Line', 'Select a C-C Line made with the C-C Distance tool')
@@ -871,7 +868,7 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     _add_pulley_bore_inputs(partInputs, BORE_HALF_HEX, f'{BORE_OFFSET_DEFAULT_IN} in', False)
 
     # --- Timing Belt ("Belt" and "Pulleys" groups) ----------------------------
-    _add_belt_groups(inputs, False, live_preview=_belt_live_preview)
+    _add_belt_groups(inputs, False)
 
     # --- Chain Sprocket group ------------------------------------------------
     sprocketToothCountInp = partInputs.addValueInput(
@@ -1369,10 +1366,10 @@ def _refresh_inputs(changed_input: adsk.core.CommandInput):
             and refPointSel.selectionCount >= 1 and is_between_faces):
         face2Sel.hasFocus = True
 
-    # Remember the belt's Live Preview choice for the next time the dialog opens
-    if changed_input.id == 'tb_live_preview':
-        global _belt_live_preview
-        _belt_live_preview = changed_input.value
+    # Remember the Live Preview choice for the next time the dialog opens
+    if changed_input.id == 'live_preview':
+        global _live_preview
+        _live_preview = changed_input.value
 
     # CCLine detection for Timing Belt circles
     if changed_input.id == 'tb_pitch_circles':
@@ -1771,6 +1768,12 @@ def _restore_preview_selectable():
 
 def command_preview(args: adsk.core.CommandEventArgs):
     inputs = args.command.commandInputs
+    # Live Preview off: build nothing. isValidResult stays False, so OK runs the full build.
+    livePreviewInp = inputs.itemById('live_preview')
+    if livePreviewInp is not None and not livePreviewInp.value:
+        _clear_ref_face_highlight()
+        _clear_stand_in(forget=True)
+        return
     # Dragging the Move triad: draw the cached stand-in instead of rebuilding the part.
     move_xform = _move_transform(inputs)
     if _triad_dragging and _stand_in_bodies:
@@ -1812,11 +1815,6 @@ def _command_preview(args: adsk.core.CommandEventArgs):
     inputs = args.command.commandInputs
     part_type = _part_type(inputs)
     if part_type == PART_BELT:
-        # Live Preview off: build nothing. isValidResult stays False, so OK runs the full build.
-        livePreviewInp = inputs.itemById('tb_live_preview')
-        if livePreviewInp is not None and not livePreviewInp.value:
-            _clear_ref_face_highlight()
-            return
         occ_count_before = _all_occurrence_count()
         _create_belt(inputs, is_preview=True)
         # A toothless-belt preview is the full result -- unless its pulleys need 3D print

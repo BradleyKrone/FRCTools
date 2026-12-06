@@ -23,6 +23,11 @@ session.
 
 ## Lessons
 
+### Reload the add-in from an MCP script instead of asking for Stop -> Run
+**Fix:** `s = [x for x in app.scripts.itemsByName('FRCTools') if x.isAddIn][0]; s.stop(); s.run()`. `run()` is
+queued -- `isRunning` reads False until the script returns; check it in the next call. Then open a dialog with
+`commandDefinitions.itemById(CMD_ID).execute()` and inspect it with the `activeCommand` read query.
+
 ### Smooth manipulator drags: draw a cached stand-in, don't rebuild the part per tick
 Every triad drag step reruns `executePreview` from scratch, so rebuilding the part per tick is jerky. **Fix:** after
 each full preview, `TemporaryBRepManager.copy()` the new bodies (a proxy copies in world space; `tbm.transform` them
