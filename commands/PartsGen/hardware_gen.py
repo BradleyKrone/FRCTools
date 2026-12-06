@@ -595,7 +595,17 @@ def create_hardware(inputs: adsk.core.CommandInputs, is_preview: bool = False) -
     edges = _selected_edges(holesInp)
     if not edges:
         return False
+    return add_hardware_to_edges(part_name, edges, flip=flip, washer_name=washer_name,
+                                 offset_cm=offset_cm) > 0
 
+
+def add_hardware_to_edges(part_name: str, edges, flip: bool = False, washer_name: str = None,
+                          offset_cm: float = 0.0, group: bool = True) -> int:
+    """Insert `part_name` (a library part, not a spacer) into every hole rim in `edges`,
+    optionally on a washer, and joint it there. Returns how many were added. `group=False`
+    leaves the timeline items ungrouped, for a caller that groups them with its own work
+    (Fusion can't nest timeline groups). Also used by gusset_gen for its bolts."""
+    part = HARDWARE_PARTS[part_name]
     design   = adsk.fusion.Design.cast(app.activeProduct)
     start_marker = design.timeline.markerPosition
     hw_occ, hw_created = _hardware_folder(design)
@@ -676,15 +686,16 @@ def create_hardware(inputs: adsk.core.CommandInputs, is_preview: bool = False) -
 
     if added == 0 and hw_created and hw_occ.isValid and hw_occ.childOccurrences.count == 0:
         hw_occ.deleteMe()
-    group_name = f'Hardware_{part["file"]}' + ('+washer' if washer_name else '')
-    futil.group_timeline_features(design, start_marker, group_name)
+    if group:
+        group_name = f'Hardware_{part["file"]}' + ('+washer' if washer_name else '')
+        futil.group_timeline_features(design, start_marker, group_name)
     futil.log(f'PartsGen: added {added} x {part_name}')
     if failed:
         futil.popup_error(
             f'Parts Gen: could not add the {part_name} to hole(s) '
             f'{", ".join(str(n) for n in failed)} (in pick order). See the Text Command '
             'window for details.')
-    return added > 0
+    return added
 
 
 # ===========================================================================

@@ -30,6 +30,8 @@ from .hardware_gen import (PART_HARDWARE, add_hardware_group, create_hardware,
                            handle_hardware_input_changed, handle_hardware_html,
                            selected_spacer_type, create_spacers, SPACER_BY_SHAFT_TYPE,
                            _hardware_folder, _hardware_parent)
+from .gusset_gen import (PART_GUSSET, add_gusset_group, set_gusset_visible,
+                         gusset_inputs_valid, create_gusset)
 from .gear_gen import MOTION_GEARS_20DP
 from .chain_gen import MOTION_CHAIN_25, MOTION_CHAIN_35
 from ..CCDistance.CCLine import getCCLineFromEntity
@@ -665,6 +667,7 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     )
     partTypeInp.listItems.add(PART_SHAFT,    True,  '')
     partTypeInp.listItems.add(PART_TUBE,    False, '')
+    partTypeInp.listItems.add(PART_GUSSET,  False, '')
     partTypeInp.listItems.add(PART_PULLEY,  False, '')
     partTypeInp.listItems.add(PART_SPROCKET, False, '')
     partTypeInp.listItems.add(PART_CC_AUTO, False, '')   # Timing Belt / Chain / Gear
@@ -914,6 +917,9 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     # --- Hardware ("Hardware" group) ------------------------------------------
     add_hardware_group(inputs, False)
 
+    # --- Gusset ("Gusset" group) ----------------------------------------------
+    add_gusset_group(inputs, False)
+
     # --- Apply (commit this part, keep the dialog open for the next one) ------
     # Last, so it sits right above OK -- the API can't put a button in the OK/Cancel row.
     applyBtn = inputs.addBoolValueInput('apply_btn', 'Create and Continue', False, '', False)
@@ -926,6 +932,8 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
         state, _apply_state = _apply_state, None
         try:
             _restore_apply_state(inputs, state)
+            # Checkboxes are restored after the refresh: re-show the gusset's bolt options.
+            set_gusset_visible(inputs, _part_type(inputs) == PART_GUSSET)
         except Exception:
             futil.handle_error('PartsGen restore Apply settings', show_message_box=False)
 
@@ -1117,6 +1125,7 @@ def _refresh_inputs(changed_input: adsk.core.CommandInput):
     part_is_chain    = (part_type == PART_CHAIN)
     part_is_gear     = (part_type == PART_GEAR)
     part_is_hardware = (part_type == PART_HARDWARE)
+    part_is_gusset   = (part_type == PART_GUSSET)
     # First, so a category change has refilled the part list before the spacer check reads it.
     if part_is_hardware and changed_input.id in ('part_type', 'hw_category', 'hw_part'):
         handle_hardware_input_changed(inputs, changed_input.id)
@@ -1143,7 +1152,7 @@ def _refresh_inputs(changed_input: adsk.core.CommandInput):
 
     is_between_faces = (lenTypeInp.selectedItem.name   == LEN_FACES)
     hide_length      = (part_is_pulley or part_is_belt or part_is_sprocket or part_is_chain
-                        or part_is_gear or part_is_cc_auto
+                        or part_is_gear or part_is_cc_auto or part_is_gusset
                         or (part_is_hardware and not part_is_spacer))
 
     # "Create Joint" defaults on, but in Custom Length it needs a Reference Point that
@@ -1258,6 +1267,13 @@ def _refresh_inputs(changed_input: adsk.core.CommandInput):
         hwHolesInp.setSelectionLimits(1 if part_is_hardware and not part_is_spacer else 0, 0)
         if part_is_hardware and not part_is_spacer and changed_input.id == 'part_type':
             hwHolesInp.hasFocus = True
+
+    # Gusset group (shown, it also refreshes its custom-thickness and bolt inputs)
+    set_gusset_visible(inputs, part_is_gusset)
+    if part_is_gusset and changed_input.id == 'part_type':
+        gussetHolesInp = inputs.itemById('gusset_holes')
+        if gussetHolesInp is not None:
+            gussetHolesInp.hasFocus = True
 
     # Length inputs — hidden when Pulley or Belt is selected. Face 1 (a planar face) is
     # only for Tube; Shaft uses Reference Point instead (a point/edge/face pick --
@@ -1540,6 +1556,10 @@ def _build_part(inputs: adsk.core.CommandInputs, part_type: str, show_message_bo
             ref_face = create_spacers(inputs, constrain=not is_preview)
         elif part_type == PART_HARDWARE:
             create_hardware(inputs, is_preview=is_preview)
+        elif part_type == PART_GUSSET:
+            # Reports its own pick problems (quietly in preview) and returns False.
+            if not create_gusset(inputs, is_preview=is_preview):
+                return False, None
         else:
             _create_belt(inputs)
         return True, ref_face
@@ -1868,7 +1888,9 @@ def _command_preview(args: adsk.core.CommandEventArgs):
         adapterInp = inputs.itemById('pulley_adapter')
         pulley_adapter = (part_type == PART_PULLEY and adapterInp is not None
                           and adapterInp.value)
-        args.isValidResult = (ok and part_type not in (PART_SHAFT, PART_TUBE, PART_HARDWARE)
+        # A gusset preview is unconstrained and has no bolts, so OK rebuilds it too.
+        args.isValidResult = (ok and part_type not in (PART_SHAFT, PART_TUBE, PART_HARDWARE,
+                                                       PART_GUSSET)
                               and not pulley_adapter)
         highlightRefFaceInp = inputs.itemById('highlight_ref_face')
         highlight_enabled = highlightRefFaceInp is None or highlightRefFaceInp.value
@@ -1976,6 +1998,11 @@ def command_validate_input(args: adsk.core.ValidateInputsEventArgs):
     if part_type == PART_HARDWARE and spacer_type is None:
         hwHolesInp = inputs.itemById('hw_holes')
         args.areInputsValid = hwHolesInp is not None and hwHolesInp.selectionCount >= 1
+        return
+
+    # --- Gusset validation --------------------------------------------------
+    if part_type == PART_GUSSET:
+        args.areInputsValid = gusset_inputs_valid(inputs)
         return
 
     # --- Chain validation ---------------------------------------------------

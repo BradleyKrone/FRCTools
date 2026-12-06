@@ -23,6 +23,49 @@ session.
 
 ## Lessons
 
+### Parametric rigid joint that keeps a part where it was built: measure angle/offset, pick flip at creation
+A point joint's axes come from fixed directions, so the needed angle can't be predicted (a guess turned the gusset 180
+deg). **Fix:** create it, then set angle 0 / 90 deg and offset 0 / 1 cm and read `occ.transform2` (updates at once;
+only the read right after `joints.add` is stale) to solve both. `isFlipped` raises "Cannot be edited before rolling
+back" on an existing joint -> delete and re-add flipped. Set values via `.expression` at full precision: `.value`
+rounds to 0.01 deg. A modal `popup_error` hangs MCP scripts (timeout) -- swap it for print while testing.
+The joint only spins about ITS axis (a point target's is a fixed world direction, a tube origin's its own Z), so try
+several part-side geometries (point, construction circle, lines along X/Y) until one solves, and measure the angle
+with the part axis that actually swings. Put the part's point AT the target (offset only works along the joint
+axis); off the plate plane that needs its own sketch on an offset plane -- a fixed 3D point un-fixed the outline.
+Draw helpers from coordinates + coincident, never on the SketchPoint: deleting one deleted the shared point.
+`commands/PartsGen/gusset_gen.py` (`_solve_joint`, `_gusset_geometries`, `_gusset_point`)
+
+### Convex hull of picked points: ~1e-6 cm pick noise turns a straight row of holes into fake 0 deg "corners"
+A hole midway along a hull edge became a vertex, its rounded-outline arc came out as a 360 deg circle and cut a real
+corner hole off the plate. **Fix:** strict monotone chain, then drop a vertex only if it is within a distance
+tolerance of its neighbours' segment AND projects between them (an end of a 3-in-a-row also sits "on the line").
+`commands/PartsGen/gusset_gen.py` (`_hull`)
+
+### Joint a generated part where it sits: rigid AS-BUILT joint; test it with transform2 + snapshot + computeAll
+A circle-to-circle joint re-clocks a plate about the hole. **Fix:** `root.asBuiltJoints.createInput(partOcc, targetOcc,
+None)` + `setAsRigidJointMotion()` (works from proxies; files itself in the lowest common component; `AsBuiltJoint` has
+no `healthState`). To check it by script: set the target's `transform2`, `snapshots.add()`, `computeAll()`, read
+bounding boxes in the NEXT script -- a jointed part snaps back to its partner, an unjointed control stays moved.
+`commands/PartsGen/gusset_gen.py` (`_add_joints`)
+
+### Lightening pockets that stay fully constrained: plan convex "cores" in Python, draw each as fixed points + rounded loop
+Offsetting/filleting in the sketch solver is fragile. **Fix:** clip half-planes in Python (Sutherland-Hodgman) to get
+convex core polygons, then draw every pocket like the outline: fixed sketch points at the core corners, an arc of the
+corner radius about each (one radius dim + equal), tangent lines -- `isFullyConstrained` True every time. Start the clip
+from a big box, not the hull, or a negative inset can't push past it. Hull edges without holes need only a brace, not
+bolt clearance -- that alone took an L gusset from 16% to 26% lighter.
+`commands/PartsGen/gusset_gen.py` (`_pockets`, `_draw_loop`)
+
+### Sheet-metal Base Flange via the API: activate the component, and seed the rule list first
+`comp.features.flangeFeatures.add(createBaseFlangeInput([profile]))` put the body in the *active* component (root),
+not `comp` -- passing a profile proxy didn't help. And in a design with no sheet metal yet, any look-up in
+`design.designSheetMetalRules` raised `InternalValidationError : smDataRoot`. **Fix:** set
+`comp.activeSheetMetalRule = <library rule>` first (seeds the design list), `addByCopy(base, name)` + set
+`rule.thickness.expression`, then `occ.activate()` around the `add` and restore the previous active occurrence.
+`SideOneFlangeOrientation` = +normal of the sketch plane. Keep a plain-extrude fallback (the API is "preview").
+`commands/PartsGen/gusset_gen.py` (`_sheet_metal_rule`, `_base_flange`)
+
 ### Never call `ui.terminateActiveCommand()` from an MCP script -- it crashed Fusion
 Used to close a Parts Gen dialog an MCP script had opened (so a writing script could run): socket reset, Fusion
 gone. **Fix:** don't open an add-in dialog from MCP unless you can finish it; ask the user to Cancel/OK it instead.

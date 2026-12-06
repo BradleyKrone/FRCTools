@@ -44,7 +44,13 @@ Fusion loads this add-in from its `AddIns/FRCTools` directory and automatically 
 - **`commands/<Name>/resources/`** — `16x16.svg` / `32x32.svg` toolbar icons.
 - **`commands/PartsGen/`** — a multi-tool command whose `entry.py` dispatches to per-part
   generators: `tube_gen.py`, `belt_gen.py`, `chain_gen.py`, `pulley_gen.py`, `sprocket_gen.py`,
-  `shaft_gen.py`.
+  `shaft_gen.py`, `gusset_gen.py` (Gusset: a sheet-metal plate over picked coplanar holes, 10-32
+  clearance holes, optional bolts via `hardware_gen.add_hardware_to_edges`, and "Lighten"
+  pockets for plasma cutting -- web round every hole, braces on hole-free edges, ribs, rounded
+  corners, all planned in 2D Python (`_pockets`); a parametric rigid joint from a fixed gusset
+  sketch point to the picked Joint Point (default the first hole), its angle/offset solved by
+  measurement so the gusset stays put (`_add_point_joint`); `build_gusset` takes edges, so MCP
+  scripts can drive it).
 - **`commands/CamSetup/`** — the only Manufacture-workspace command (button in the FRC panel of the
   MILLING tab, `config.get_frc_cam_panel()`). `feature_finder.py` classifies a plate's / box tube's
   holes, cut-outs, pockets and profile; `cam_builder.py` makes the setups, tools and operations and
