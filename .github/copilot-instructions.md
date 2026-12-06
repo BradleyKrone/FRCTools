@@ -45,12 +45,18 @@ Fusion loads this add-in from its `AddIns/FRCTools` directory and automatically 
 - **`commands/PartsGen/`** — a multi-tool command whose `entry.py` dispatches to per-part
   generators: `tube_gen.py`, `belt_gen.py`, `chain_gen.py`, `pulley_gen.py`, `sprocket_gen.py`,
   `shaft_gen.py`, `gusset_gen.py` (Gusset: a sheet-metal plate over picked coplanar holes, 10-32
-  clearance holes, optional bolts via `hardware_gen.add_hardware_to_edges`, and "Lighten"
+  clearance holes, optional bolts via `hardware_gen.add_hardware_to_edges` (a Chamfer Head bolt
+  countersinks the holes with a chamfer feature, `COUNTERSINKS` / `_countersink`), "Over Rivnuts"
+  (lifts the plate by `RIVNUT_FLANGE_IN`, the measured 10-32 rivnut flange), a separate "Add
+  Rivnuts" (a `RIVNUT` in every picked hole, jointed to the tube), and "Lighten"
   pockets for plasma cutting -- web round every hole, braces on hole-free edges, ribs, rounded
   corners, all planned in 2D Python (`_pockets`); a parametric rigid joint from a fixed gusset
   sketch point to the picked Joint Point (default the first hole), its angle/offset solved by
-  measurement so the gusset stays put (`_add_point_joint`); `build_gusset` takes edges, so MCP
-  scripts can drive it).
+  measurement so the gusset stays put (`_add_point_joint`); "Update with Model" stores the hole
+  tokens + settings (`ATTR_GUSSET_LIVE`) and a `commandTerminated` hook (`sync_live_gussets`)
+  rebuilds the gusset into the same occurrence when its holes move relative to it
+  (`rebuild_gusset`; its bolts are re-added at the timeline's end); `build_gusset` takes edges,
+  so MCP scripts can drive it).
 - **`commands/CamSetup/`** — the only Manufacture-workspace command (button in the FRC panel of the
   MILLING tab, `config.get_frc_cam_panel()`). `feature_finder.py` classifies a plate's / box tube's
   holes, cut-outs, pockets and profile; `cam_builder.py` makes the setups, tools and operations and

@@ -1,4 +1,6 @@
+import json
 import math
+import uuid
 import adsk.core
 import adsk.fusion
 from ...lib import fusionAddInUtils as futil
@@ -53,6 +55,17 @@ BASE_RULE_NAMES = ('Aluminum (in)', 'Aluminum (mm)')
 RULE_NAME = 'FRC Gusset {:.4g} in'
 
 BOLTS = [name for name in HARDWARE_CATEGORIES['Bolts'] if name.startswith('10-32')]
+# Flat (chamfer) head bolts get a countersink on the bolt side of every hole, so the head
+# sits flush: (head diameter in, included angle deg), measured from the bolt model. The bolt
+# is placed with its head top on the plate's top face, which is where flush puts it.
+COUNTERSINKS = {'10-32 x 5/8 Chamfer Head': (0.411, 82.0)}
+# Metal left at the bottom of a countersink. A plate too thin for the full depth gets as
+# deep a countersink as fits, and the bolt is raised so its head sits proud by the rest.
+CSK_LAND_CM = 0.005 * IN_TO_CM
+# "Over Rivnuts": the gusset sits on the flanges of rivnuts in the picked holes, so it is
+# lifted off the face by the flange height -- measured from the 10-32 Rivnut model.
+RIVNUT_FLANGE_IN = 0.030
+RIVNUT = '10-32 Rivnut'            # inserted in every picked hole on OK (hardware_gen part)
 
 # Joint. JOINT_POINT (parametric): a real rigid joint from a fixed point in the gusset sketch
 # to the picked Joint Point (default: the first picked hole), so the gusset follows that hole
@@ -96,6 +109,11 @@ ATTR_GUSSET_THICK  = 'gusset_thickness_in'
 ATTR_GUSSET_MARGIN = 'gusset_margin_in'
 ATTR_GUSSET_HOLES  = 'gusset_hole_count'
 ATTR_GUSSET_LIGHTEN = 'gusset_lighten'   # '' = off, else 'web,radius,span' in inches
+# "Update with Model": JSON of the picks (entity tokens), settings and hole layout, on the
+# gusset component; its bolts carry ATTR_GUSSET_BOLT_OF = the gusset's id.
+ATTR_GUSSET_LIVE    = 'gusset_live'
+ATTR_GUSSET_BOLT_OF = 'gusset_bolt_of'
+UPDATE_TOL_CM = 1e-4     # a hole that moved less than this (relative to the gusset) hasn't
 
 
 class GussetError(Exception):
@@ -107,12 +125,10 @@ class GussetError(Exception):
 # ===========================================================================
 
 def add_gusset_group(inputs: adsk.core.CommandInputs, visible: bool):
-    """Add the "Gusset" group: the holes to cover, thickness, edge margin, Flip, and the
-    optional bolts. entry.py shows it only for the Gusset part type."""
-    group = inputs.addGroupCommandInput('gusset_group', 'Gusset')
-    group.isExpanded = True
-    group.isVisible  = visible
-    children = group.children
+    """Add the Gusset part type's groups (GUSSET_GROUPS): "Gusset" (holes, thickness, edge
+    margin, Flip, Over Rivnuts, Lighten, weight), "Joint" (joint type and point) and
+    "Add-ons" (bolts, washers, rivnuts). entry.py shows them only for the Gusset part type."""
+    children = _new_group(inputs, 'gusset_group', 'Gusset', visible)
 
     holesInp = children.addSelectionInput(
         'gusset_holes', 'Holes', 'Click the rim of each hole, on the face the gusset lies on')
@@ -142,25 +158,14 @@ def add_gusset_group(inputs: adsk.core.CommandInputs, visible: bool):
     flipInp = children.addBoolValueInput('gusset_flip', 'Flip', True, '', False)
     flipInp.tooltip = 'Put the gusset on the other side of the picked face.'
 
-    jointInp = children.addDropDownCommandInput(
-        'gusset_joint', 'Joint', adsk.core.DropDownStyles.TextListDropDownStyle)
-    for i, name in enumerate(JOINT_CHOICES):
-        jointInp.listItems.add(name, i == 0, '')
-    jointInp.tooltip = ('Rigidly joint the gusset where it is built. "At a point" joints it to '
-                        'the Joint Point (or the first hole), so it follows that hole even when '
-                        'the part is edited. "As built" locks it to whole parts; "every picked '
-                        'part" also ties those parts to each other through the gusset -- use it '
-                        'only if they aren\'t jointed already.')
+    rivnutInp = children.addBoolValueInput('gusset_rivnuts', 'Over Rivnuts', True, '', False)
+    rivnutInp.tooltip = (f'The holes have rivnuts in them: lift the gusset off the face by the '
+                         f'rivnut flange ({RIVNUT_FLANGE_IN:.3f}") so it sits on the flanges.')
 
-    jointPointInp = children.addSelectionInput(
-        'gusset_joint_point', 'Joint Point',
-        'Optional: the hole rim, point or joint origin to joint the gusset to')
-    for f in JOINT_POINT_FILTERS:
-        jointPointInp.addSelectionFilter(f)
-    jointPointInp.setSelectionLimits(0, 1)
-    jointPointInp.tooltip = ('Click this box, then a hole rim, vertex, sketch / construction point '
-                             'or joint origin. The gusset is jointed there and follows it when '
-                             'the design changes. Leave empty to use the first picked hole.')
+    liveInp = children.addBoolValueInput('gusset_live', 'Update with Model', True, '', True)
+    liveInp.tooltip = ('On: when the holes it was built on move (a tube edited, resized or '
+                       're-spaced), the gusset is rebuilt to follow them after the edit. '
+                       'Off: it stays exactly as built.')
 
     lightenInp = children.addBoolValueInput('gusset_lighten', 'Lighten', True, '', True)
     lightenInp.tooltip = ('Cut rounded pockets for weight, keeping a solid ring round every '
@@ -184,6 +189,30 @@ def add_gusset_group(inputs: adsk.core.CommandInputs, visible: bool):
                                               2, True)
     infoInp.tooltip = 'Estimated aluminium weight of the plate (bolts not included).'
 
+    # Joint group: everything about how the gusset is jointed.
+    children = _new_group(inputs, 'gusset_joint_group', 'Joint', visible)
+    jointInp = children.addDropDownCommandInput(
+        'gusset_joint', 'Joint', adsk.core.DropDownStyles.TextListDropDownStyle)
+    for i, name in enumerate(JOINT_CHOICES):
+        jointInp.listItems.add(name, i == 0, '')
+    jointInp.tooltip = ('Rigidly joint the gusset where it is built. "At a point" joints it to '
+                        'the Joint Point (or the first hole), so it follows that hole even when '
+                        'the part is edited. "As built" locks it to whole parts; "every picked '
+                        'part" also ties those parts to each other through the gusset -- use it '
+                        'only if they aren\'t jointed already.')
+
+    jointPointInp = children.addSelectionInput(
+        'gusset_joint_point', 'Joint Point',
+        'Optional: the hole rim, point or joint origin to joint the gusset to')
+    for f in JOINT_POINT_FILTERS:
+        jointPointInp.addSelectionFilter(f)
+    jointPointInp.setSelectionLimits(0, 1)
+    jointPointInp.tooltip = ('Click this box, then a hole rim, vertex, sketch / construction point '
+                             'or joint origin. The gusset is jointed there and follows it when '
+                             'the design changes. Leave empty to use the first picked hole.')
+
+    # Add-ons group: hardware added on OK.
+    children = _new_group(inputs, 'gusset_addons_group', 'Add-ons', visible)
     boltsInp = children.addBoolValueInput('gusset_bolts', 'Add Bolts', True, '', False)
     boltsInp.tooltip = ('Put a 10-32 bolt through every gusset hole (added on OK, rigidly '
                         'jointed, filed in the Hardware folder).')
@@ -193,10 +222,28 @@ def add_gusset_group(inputs: adsk.core.CommandInputs, visible: bool):
     for i, name in enumerate(BOLTS):
         boltInp.listItems.add(name, i == 0, '')
     boltInp.isVisible = False
+    boltInp.tooltip = ('A Chamfer (flat) Head bolt countersinks every gusset hole on the bolt '
+                       'side, so the heads sit flush.')
 
     washerInp = children.addBoolValueInput('gusset_washer', 'Add Washer', True, '', False)
     washerInp.tooltip = 'Put a 10-32 washer under each bolt head.'
     washerInp.isVisible = False
+
+    addRivnutsInp = children.addBoolValueInput('gusset_add_rivnuts', 'Add Rivnuts', True, '',
+                                               False)
+    addRivnutsInp.tooltip = ('Put a 10-32 rivnut in every picked hole (added on OK, jointed to '
+                             'the part). Turn on Over Rivnuts too so the gusset sits on them.')
+
+
+# The Gusset part type's dialog groups, top to bottom (Fusion can't nest groups).
+GUSSET_GROUPS = ('gusset_group', 'gusset_joint_group', 'gusset_addons_group')
+
+
+def _new_group(inputs: adsk.core.CommandInputs, group_id: str, name: str, visible: bool):
+    group = inputs.addGroupCommandInput(group_id, name)
+    group.isExpanded = True
+    group.isVisible  = visible
+    return group.children
 
 
 def handle_gusset_input_changed(inputs: adsk.core.CommandInputs):
@@ -226,10 +273,11 @@ def handle_gusset_input_changed(inputs: adsk.core.CommandInputs):
 
 
 def set_gusset_visible(inputs: adsk.core.CommandInputs, visible: bool):
-    """Show/hide the group, and require 2 hole picks only while it's shown."""
-    group = inputs.itemById('gusset_group')
-    if group is not None:
-        group.isVisible = visible
+    """Show/hide the groups, and require 2 hole picks only while they're shown."""
+    for group_id in GUSSET_GROUPS:
+        group = inputs.itemById(group_id)
+        if group is not None:
+            group.isVisible = visible
     holesInp = inputs.itemById('gusset_holes')
     if holesInp is not None:
         holesInp.setSelectionLimits(2 if visible else 0, 0)
@@ -273,6 +321,16 @@ def _lighten(inputs: adsk.core.CommandInputs):
             inputs.itemById('gusset_pocket_span').value)
 
 
+def _checked(inputs: adsk.core.CommandInputs, inp_id: str) -> bool:
+    inp = inputs.itemById(inp_id)
+    return inp is not None and inp.value
+
+
+def _standoff_cm(inputs: adsk.core.CommandInputs) -> float:
+    """How far the gusset sits off the picked face: the rivnut flange with Over Rivnuts."""
+    return RIVNUT_FLANGE_IN * IN_TO_CM if _checked(inputs, 'gusset_rivnuts') else 0.0
+
+
 def _joint_choice(inputs: adsk.core.CommandInputs) -> str:
     jointInp = inputs.itemById('gusset_joint')
     if jointInp is None or jointInp.selectedItem is None:
@@ -281,8 +339,11 @@ def _joint_choice(inputs: adsk.core.CommandInputs) -> str:
 
 
 def _set_info(inputs: adsk.core.CommandInputs, text: str):
+    """Show `text` in the Weight row -- from the preview only, and only when it changed.
+    Changing a dialog input while the command executes makes Fusion try to re-run it,
+    which it refuses with an "Execute failed due to reentrancy" toast."""
     infoInp = inputs.itemById('gusset_info')
-    if infoInp is not None:
+    if infoInp is not None and infoInp.text != text:
         try:
             infoInp.text = text
         except Exception:
@@ -302,9 +363,12 @@ def create_gusset(inputs: adsk.core.CommandInputs, is_preview: bool = False) -> 
     boltInp   = inputs.itemById('gusset_bolt')
     washerInp = inputs.itemById('gusset_washer')
     nameInp   = inputs.itemById('custom_name')
-    bolt = None
-    if not is_preview and boltsInp is not None and boltsInp.value and boltInp is not None:
-        bolt = boltInp.selectedItem.name
+    bolt, countersink = None, None
+    if boltsInp is not None and boltsInp.value and boltInp is not None:
+        # The preview has no bolts but does show the countersinks a flat-head bolt needs.
+        countersink = COUNTERSINKS.get(boltInp.selectedItem.name)
+        if not is_preview:
+            bolt = boltInp.selectedItem.name
     info = {}
     try:
         occ = build_gusset(
@@ -319,12 +383,17 @@ def create_gusset(inputs: adsk.core.CommandInputs, is_preview: bool = False) -> 
             lighten=_lighten(inputs),
             info=info,
             joint=None if is_preview else _joint_choice(inputs),
-            joint_point=joint_point)
-        _set_info(inputs, info.get('text', ''))
+            joint_point=joint_point,
+            countersink=countersink,
+            standoff_cm=_standoff_cm(inputs),
+            rivnuts=not is_preview and _checked(inputs, 'gusset_add_rivnuts'),
+            live=not is_preview and _checked(inputs, 'gusset_live'))
+        if is_preview:          # the dialog is closing on OK: see _set_info
+            _set_info(inputs, info.get('text', ''))
         return occ is not None
     except GussetError as e:
-        _set_info(inputs, f'Can\'t build: {e}')
         if is_preview:
+            _set_info(inputs, f'Can\'t build: {e}')
             futil.log(f'PartsGen Gusset: {e}')
         else:
             futil.popup_error(f'Parts Gen Gusset: {e}')
@@ -838,14 +907,47 @@ def _extrude(comp, profile, thickness_cm):
     return comp.features.extrudeFeatures.add(ext_in)
 
 
-def _top_rims(occ, comp, points, thickness_cm):
-    """The gusset's hole rims on its top (+Z) face, in `points` order, as root-context
-    proxies -- where the bolts go."""
+def _countersink_size(spec, thickness_cm):
+    """(setback on the top face, depth, how far the head sits proud) in cm for a
+    COUNTERSINKS (head diameter in, included angle) spec in this plate."""
+    head_r = spec[0] * IN_TO_CM / 2
+    tan_half = math.tan(math.radians(spec[1] / 2))
+    full_depth = (head_r - HOLE_R_CM) / tan_half
+    depth = min(full_depth, thickness_cm - CSK_LAND_CM)
+    return depth * tan_half, depth, full_depth - depth
+
+
+def _countersink(comp, thickness_cm, spec):
+    """Chamfer every hole's top (+Z) rim into a countersink for a flat-head bolt (`spec` from
+    COUNTERSINKS). A chamfer works on the sheet-metal body; its first distance lands on the
+    top face (both checked live). Returns the top rim radius in cm."""
+    setback, depth, _ = _countersink_size(spec, thickness_cm)
+    rims = adsk.core.ObjectCollection.create()
+    for body in comp.bRepBodies:
+        for edge in body.edges:
+            circle = adsk.core.Circle3D.cast(edge.geometry)
+            if (circle is not None and abs(circle.radius - HOLE_R_CM) < 1e-4
+                    and abs(circle.center.z - thickness_cm) < 1e-4):
+                rims.add(edge)
+    if rims.count == 0:
+        raise RuntimeError('no gusset hole rims to countersink')
+    chamfers = comp.features.chamferFeatures
+    chamfer_in = chamfers.createInput2()
+    chamfer_in.chamferEdgeSets.addTwoDistancesChamferEdgeSet(
+        rims, adsk.core.ValueInput.createByReal(setback),
+        adsk.core.ValueInput.createByReal(depth), False, False)
+    chamfers.add(chamfer_in).name = 'Countersinks'
+    return HOLE_R_CM + setback
+
+
+def _top_rims(occ, comp, points, thickness_cm, rim_r=HOLE_R_CM):
+    """The gusset's hole rims (radius `rim_r`: bigger when countersunk) on its top (+Z)
+    face, in `points` order, as root-context proxies -- where the bolts go."""
     rims = [None] * len(points)
     for body in comp.bRepBodies:
         for edge in body.edges:
             circle = adsk.core.Circle3D.cast(edge.geometry)
-            if circle is None or abs(circle.radius - HOLE_R_CM) > 1e-4:
+            if circle is None or abs(circle.radius - rim_r) > 1e-4:
                 continue
             c = circle.center
             if abs(c.z - thickness_cm) > 1e-4:
@@ -986,14 +1088,38 @@ def _solve_joint(joint, occ, placed) -> bool:
     return _same_place(occ.transform2, placed)
 
 
-def _gusset_geometries(sketch, gusset_occ, point, constrain):
+def _in_plane_dirs(xform, target_frame):
+    """The target joint frame's axes that lie in the plate, as unit 2D directions in the
+    plate sketch, plus the plate's own X and Y. A vertex's frame is world-aligned (world Z
+    first) and a rim's follows its face, so on a plate whose X runs diagonally (toward
+    the second hole) neither matches X / Y -- the joint then can't be solved (checked live
+    on a triangle gusset: every tube corner failed)."""
+    inv = xform.copy()
+    inv.invert()
+    dirs = []
+    for vec in (target_frame.primaryAxisVector, target_frame.secondaryAxisVector,
+                target_frame.thirdAxisVector):
+        v = vec.copy()
+        v.transformBy(inv)
+        if abs(v.z) < 1e-6 and math.hypot(v.x, v.y) > 1e-6:
+            dirs.append((v.x / math.hypot(v.x, v.y), v.y / math.hypot(v.x, v.y)))
+    dirs += [(1.0, 0.0), (0.0, 1.0)]
+    out = []
+    for d in dirs:                       # drop repeats (either sense: a line's flip covers it)
+        if all(abs(d[0] * e[1] - d[1] * e[0]) > 1e-6 for e in out):
+            out.append(d)
+    return out
+
+
+def _gusset_geometries(sketch, gusset_occ, point, constrain, dirs=((1.0, 0.0), (0.0, 1.0))):
     """Gusset-side joint geometries at `point`, each with a different joint axis, yielded
     as (JointGeometry, helper sketch curve or None). The joint can only spin the gusset
     about its axis, and that axis comes from the target (a point target's is a fixed world
     direction -- e.g. world Z for a gusset facing -Y, checked live), so one of these has
     to line up with it: the point itself, a small construction circle (axis = the plate
-    normal), and short construction lines along the plate's X and Y. Helpers are fully
-    constrained (centre / start on the fixed point; radius dimension or fixed end)."""
+    normal), and short construction lines along `dirs` (the target's in-plate axes and the
+    plate's X and Y, see _in_plane_dirs). Helpers are fully constrained (centre / start on
+    the fixed point; radius dimension or fixed end)."""
     def proxy(entity):
         return entity.createForAssemblyContext(gusset_occ)
 
@@ -1017,7 +1143,7 @@ def _gusset_geometries(sketch, gusset_occ, point, constrain):
     yield adsk.fusion.JointGeometry.createByCurve(
         proxy(circle), adsk.fusion.JointKeyPointTypes.CenterKeyPoint), circle
 
-    for dx, dy in ((1, 0), (0, 1)):
+    for dx, dy in dirs:
         line = sketch.sketchCurves.sketchLines.addByTwoPoints(
             at(0, 0), at(dx * HOLE_R_CM, dy * HOLE_R_CM))
         line.isConstruction = True
@@ -1038,7 +1164,8 @@ def _add_point_joint(design, gusset_occ, sketch, xform, target, constrain) -> bo
     point = _gusset_point(sketch, xform, target_frame.origin, constrain)
 
     joints = design.rootComponent.joints
-    for gusset_geo, helper in _gusset_geometries(sketch, gusset_occ, point, constrain):
+    dirs = _in_plane_dirs(xform, target_frame)
+    for gusset_geo, helper in _gusset_geometries(sketch, gusset_occ, point, constrain, dirs):
         for flip in (False, True):
             joint_in = joints.createInput(gusset_geo, target_geo)
             joint_in.setAsRigidJointMotion()
@@ -1088,17 +1215,51 @@ def _report(info, hull_poly, margin_cm, hole_count, pockets, pocket_radius, thic
     info.update(text=text, weight_lb=weight_lb, solid_lb=solid_lb, pockets=len(pockets))
 
 
+def _add_bolts(occ, comp, points, thickness_cm, rim_r, bolt, washer, bolt_offset, gusset_id):
+    """A `bolt` (+ washer) down through every gusset hole, each tagged with the gusset's id
+    so a rebuild can find (and replace) them."""
+    rims = _top_rims(occ, comp, points, thickness_cm, rim_r)
+    washer_name = HARDWARE_PARTS[bolt].get('washer') if washer else None
+    bolt_occs = []
+    add_hardware_to_edges(bolt, rims, washer_name=washer_name, offset_cm=bolt_offset,
+                          group=False, added_occs=bolt_occs)
+    for bolt_occ in bolt_occs:
+        bolt_occ.attributes.add(ATTR_GROUP, ATTR_GUSSET_BOLT_OF, gusset_id)
+    return bolt_occs
+
+
+def _warn(message: str):
+    """A popup for a dialog build; only a log line during an automatic update (a modal
+    popup from a commandTerminated handler would stop the user mid-edit)."""
+    if _sync_running:
+        futil.log(message)
+    else:
+        futil.popup_error(message)
+
+
 def build_gusset(edges, thickness_cm: float, margin_cm: float, flip: bool = False,
                  constrain: bool = True, name: str = '', bolt: str = None,
                  washer: bool = False, lighten=None, info: dict = None,
-                 joint: str = JOINT_POINT, joint_point=None):
+                 joint: str = JOINT_POINT, joint_point=None, countersink=None,
+                 standoff_cm: float = 0.0, rivnuts: bool = False, live: bool = False,
+                 existing_occ=None, gusset_id: str = None):
     """Build a gusset over the hole rims `edges` and return its root-context occurrence.
     `bolt` (a hardware_gen bolt name) adds one through each gusset hole. `lighten` =
     (web, pocket corner radius, max pocket length) in cm cuts pockets (None = solid plate).
     `info`, if given, gets 'text' (weight summary for the dialog), 'weight_lb',
     'solid_lb' and 'pockets'. `joint` is one of JOINT_CHOICES (None = no joint);
     JOINT_POINT joints to `joint_point` (a hole rim, point, vertex or joint origin; None =
-    the first picked hole). Raises GussetError for bad picks/settings."""
+    the first picked hole). `countersink` = a COUNTERSINKS spec to countersink the holes'
+    top side (None = take it from `bolt`, so a flat-head bolt always gets one).
+    `standoff_cm` lifts the gusset off the picked face (e.g. RIVNUT_FLANGE_IN for rivnuts);
+    `rivnuts` inserts a RIVNUT in every picked hole, jointed to its part.
+    `live` tags it to be rebuilt when its holes move (see sync_live_gussets);
+    `existing_occ` / `gusset_id` are that rebuild's: build into this (emptied) occurrence,
+    keep the id, and leave the timeline grouping to the caller.
+    Raises GussetError for bad picks/settings."""
+    # Tokens first, like every pick: a live selection can go stale after a timeline change.
+    hole_tokens = [_token(e) for e in edges]
+    joint_token = _token(joint_point) if joint_point is not None else ''
     picked_occs = _picked_occurrences(edges)
     joint_target = joint_point if joint_point is not None else (edges[0] if edges else None)
     target_occs = _picked_occurrences([joint_target]) if joint_target is not None else []
@@ -1112,8 +1273,26 @@ def build_gusset(edges, thickness_cm: float, margin_cm: float, flip: bool = Fals
         if web <= 0 or pocket_radius <= 0 or span <= 2 * pocket_radius:
             raise GussetError('Web Width and Pocket Corner Radius must be more than 0, and Max '
                               'Pocket Length more than twice the corner radius.')
+    if countersink is None:
+        countersink = COUNTERSINKS.get(bolt)
+    if countersink is not None:
+        setback, _, proud = _countersink_size(countersink, thickness_cm)
+        csk_r = HOLE_R_CM + setback
+        if margin_cm < csk_r + MIN_EDGE_WALL_CM:
+            raise GussetError(f'countersunk holes need an Edge Margin of at least '
+                              f'{(csk_r + MIN_EDGE_WALL_CM) / IN_TO_CM:.3f} in.')
+        if lighten is not None and HOLE_R_CM + lighten[0] < csk_r + MIN_EDGE_WALL_CM:
+            raise GussetError(f'countersunk holes need a Web Width of at least '
+                              f'{(csk_r + MIN_EDGE_WALL_CM - HOLE_R_CM) / IN_TO_CM:.3f} in.')
     frames = _frames(edges, flip)
     xform  = _plane_transform(frames)
+    if standoff_cm:
+        # Straight out of the face (the frame's Z), so the 2D hole layout is unchanged.
+        origin, x_ax, y_ax, z_ax = xform.getAsCoordinateSystem()
+        lift = z_ax.copy()
+        lift.scaleBy(standoff_cm)
+        origin.translateBy(lift)
+        xform.setWithCoordinateSystem(origin, x_ax, y_ax, z_ax)
     points = _to_plane(frames, xform)
     hull   = _hull(points)
     hull_poly = [points[i] for i in hull]
@@ -1122,14 +1301,25 @@ def build_gusset(edges, thickness_cm: float, margin_cm: float, flip: bool = Fals
         web, pocket_radius, span = lighten
         pockets = _pockets(points, hull_poly, margin_cm, web, pocket_radius, span)
     _report(info, hull_poly, margin_cm, len(points), pockets, pocket_radius, thickness_cm)
+    if info is not None and countersink is not None:
+        info['text'] += ' -- countersunk for flat heads'
+        if proud > 1e-6:
+            info['text'] += (f' (plate too thin for flush heads: they sit '
+                             f'{proud / IN_TO_CM:.3f} in proud)')
 
     design = adsk.fusion.Design.cast(app.activeProduct)
     start_marker = design.timeline.markerPosition
     t_in = thickness_cm / IN_TO_CM
-    occ = futil.add_occurrence_in_active(design, xform)
+    if existing_occ is not None:
+        occ = existing_occ
+        occ.transform2 = xform          # a root-context proxy's transform2 is world space
+    else:
+        occ = futil.add_occurrence_in_active(design, xform)
     comp = occ.component
+    gusset_id = gusset_id or uuid.uuid4().hex
     try:
-        comp.name = name or f'Gusset_{len(points)}H_T{t_in:.4g}in'
+        if existing_occ is None:
+            comp.name = name or f'Gusset_{len(points)}H_T{t_in:.4g}in'
 
         sketch = comp.sketches.add(comp.xYConstructionPlane)
         sketch.name = 'Gusset'
@@ -1144,6 +1334,14 @@ def build_gusset(edges, thickness_cm: float, margin_cm: float, flip: bool = Fals
         if not sheet_metal:
             _extrude(comp, profile, thickness_cm)
         sketch.isLightBulbOn = False
+        rim_r, bolt_offset = HOLE_R_CM, 0.0
+        if countersink is not None:
+            try:
+                rim_r = _countersink(comp, thickness_cm, countersink)
+                bolt_offset = proud
+            except Exception:
+                futil.handle_error('PartsGen Gusset: countersinks (holes left plain)',
+                                   show_message_box=False)
 
         attrs = comp.attributes
         attrs.add(ATTR_GROUP, ATTR_GUSSET_THICK,  f'{t_in:.6g}')
@@ -1151,11 +1349,32 @@ def build_gusset(edges, thickness_cm: float, margin_cm: float, flip: bool = Fals
         attrs.add(ATTR_GROUP, ATTR_GUSSET_HOLES,  str(len(points)))
         attrs.add(ATTR_GROUP, ATTR_GUSSET_LIGHTEN,
                   ','.join(f'{x / IN_TO_CM:.6g}' for x in lighten) if lighten else '')
+        old_live = attrs.itemByName(ATTR_GROUP, ATTR_GUSSET_LIVE)
+        if live and all(hole_tokens):
+            attrs.add(ATTR_GROUP, ATTR_GUSSET_LIVE, json.dumps({
+                'id': gusset_id,
+                'holes': hole_tokens,
+                'joint_point': joint_token,
+                # Hole centres in the gusset's own frame: they only change when the holes
+                # move relative to the gusset, not when the whole part (and the jointed
+                # gusset with it) moves.
+                'local': [[x, y, -standoff_cm] for x, y in points],
+                'settings': dict(thickness_cm=thickness_cm, margin_cm=margin_cm, flip=flip,
+                                 lighten=list(lighten) if lighten else None, bolt=bolt,
+                                 washer=washer, joint=joint, standoff_cm=standoff_cm,
+                                 countersink=list(countersink) if countersink else None),
+            }))
+        elif old_live is not None:
+            old_live.deleteMe()
+        if live and not all(hole_tokens):
+            futil.log('PartsGen Gusset: a picked hole has no entity token, so this gusset '
+                      'will not update with the model')
     except Exception:
-        try:
-            occ.deleteMe()
-        except Exception:
-            pass
+        if existing_occ is None:
+            try:
+                occ.deleteMe()
+            except Exception:
+                pass
         raise
 
     group_name = comp.name
@@ -1169,7 +1388,7 @@ def build_gusset(edges, thickness_cm: float, margin_cm: float, flip: bool = Fals
             # Still lock it down: as built, to the part the joint point is on.
             fallback = target_occs or picked_occs[:1]
             made = _add_joints(design, occ, fallback) if fallback else 0
-            futil.popup_error('Parts Gen Gusset: the gusset was built, but the parametric joint '
+            _warn('Parts Gen Gusset: the gusset was built, but the parametric joint '
                               'to the Joint Point could not be solved'
                               + (', so it is jointed as built instead.' if made else '.'))
     elif joint in (JOINT_FIRST, JOINT_ALL):
@@ -1178,14 +1397,266 @@ def build_gusset(edges, thickness_cm: float, margin_cm: float, flip: bool = Fals
             futil.log('PartsGen Gusset: the picked holes are on root bodies (not in a '
                       'component), so there is nothing to joint the gusset to')
         elif _add_joints(design, occ, targets) < len(targets):
-            futil.popup_error('Parts Gen Gusset: the gusset was built but not every joint could '
+            _warn('Parts Gen Gusset: the gusset was built but not every joint could '
                               'be added. See the Text Command window for details.')
-    if bolt:
-        rims = _top_rims(occ, comp, points, thickness_cm)
-        washer_name = HARDWARE_PARTS[bolt].get('washer') if washer else None
-        add_hardware_to_edges(bolt, rims, washer_name=washer_name, group=False)
+    if rivnuts:
+        # One per hole (a hole picked by both of its arcs counts once), on the picked side.
+        holes = []
+        for edge in edges:
+            centre = _hole_frame(edge, flip)[0]
+            if centre is not None and not any(centre.distanceTo(c) < SAME_POINT_TOL_CM
+                                              for c, _ in holes):
+                holes.append((centre, edge))
+        added = add_hardware_to_edges(RIVNUT, [e for _, e in holes], flip=flip, group=False)
+        if added < len(holes):
+            futil.log(f'PartsGen Gusset: only {added} of {len(holes)} rivnuts were added')
+        group_name += '+rivnuts'
+    if bolt and existing_occ is None:     # a rebuild adds them itself, at the timeline's end
+        _add_bolts(occ, comp, points, thickness_cm, rim_r, bolt, washer, bolt_offset,
+                   gusset_id)
         group_name += '+bolts'
-    futil.group_timeline_features(design, start_marker, group_name)
+    if existing_occ is None:
+        futil.group_timeline_features(design, start_marker, group_name)
     futil.log(f'PartsGen: gusset over {len(points)} holes, {len(pockets)} pockets, '
               f'{t_in:.4g} in, {"sheet metal" if sheet_metal else "plain extrude"}')
     return occ
+
+
+# ===========================================================================
+# Update with Model: rebuild a live gusset in place when its holes move
+# ===========================================================================
+
+_sync_handlers: list = []      # keeps the commandTerminated handler alive
+_sync_running = False
+
+
+def _token(entity) -> str:
+    try:
+        return entity.entityToken
+    except Exception:
+        return ''
+
+
+def _resolve(design, token):
+    """The entity a stored token names (as the same proxy it was taken from), or None."""
+    if not token:
+        return None
+    try:
+        found = design.findEntityByToken(token)
+        return found[0] if found else None
+    except Exception:
+        return None
+
+
+def register_gusset_sync():
+    """Hook commandTerminated so live gussets follow their holes after any edit."""
+    if _sync_handlers:
+        return
+    try:
+        futil.add_handler(app.userInterface.commandTerminated, _on_command_terminated,
+                          local_handlers=_sync_handlers)
+    except Exception:
+        futil.handle_error('PartsGen register_gusset_sync', show_message_box=False)
+
+
+def unregister_gusset_sync():
+    _sync_handlers.clear()
+
+
+def _on_command_terminated(args: adsk.core.ApplicationCommandEventArgs):
+    global _sync_running
+    if _sync_running:
+        return                         # a command fired by the sync's own edits
+    from .belt_gen import should_run_part_sync   # same guards: not mid-sketch, not cancelled
+    try:
+        design = adsk.fusion.Design.cast(app.activeProduct)
+        if not should_run_part_sync(args, design):
+            return
+        _sync_running = True
+        sync_live_gussets(design)
+    except Exception:
+        futil.handle_error('PartsGen Gusset sync', show_message_box=False)
+    finally:
+        _sync_running = False
+
+
+def _live_gussets(design):
+    """[(root-context occurrence, live data dict)] for every gusset made with Update with
+    Model on."""
+    out = []
+    for attr in design.findAttributes(ATTR_GROUP, ATTR_GUSSET_LIVE):
+        comp = adsk.fusion.Component.cast(attr.parent)
+        if comp is None:
+            continue
+        try:
+            data = json.loads(attr.value)
+            occs = design.rootComponent.allOccurrencesByComponent(comp)
+        except Exception:
+            continue
+        if occs.count:
+            out.append((occs.item(0), data))
+    return out
+
+
+def _moved(occ, edges, data) -> bool:
+    """Whether the picked holes moved relative to the gusset since it was built."""
+    frames = _frames(edges, data['settings']['flip'])
+    if len(frames) != len(data['local']):
+        return True
+    inv = occ.transform2.copy()
+    inv.invert()
+    for (c, _, _), (x, y, z) in zip(frames, data['local']):
+        p = c.copy()
+        p.transformBy(inv)
+        if p.distanceTo(adsk.core.Point3D.create(x, y, z)) > UPDATE_TOL_CM:
+            return True
+    return False
+
+
+def sync_live_gussets(design) -> int:
+    """Rebuild every live gusset whose holes moved. Returns how many were rebuilt."""
+    rebuilt = 0
+    timeline = design.timeline
+    if timeline.markerPosition < timeline.count:
+        return 0                       # rolled back: not now, a rebuild would land mid-history
+    for occ, data in _live_gussets(design):
+        name = occ.component.name
+        edges = [_resolve(design, t) for t in data.get('holes', [])]
+        if not edges or any(e is None for e in edges):
+            futil.log(f'PartsGen Gusset: {name} -- a picked hole is gone, so it was not updated')
+            continue
+        try:
+            if not _moved(occ, edges, data):
+                continue
+            rebuild_gusset(design, occ, data)
+            rebuilt += 1
+            futil.log(f'PartsGen Gusset: {name} updated to follow its holes')
+        except Exception:
+            futil.handle_error(f'PartsGen Gusset: updating {name}', show_message_box=False)
+    return rebuilt
+
+
+def _timeline_object(entity):
+    """Its timeline item. A proxy's (e.g. a bolt in the Hardware folder) has no index, so
+    the native object's is used."""
+    try:
+        native = getattr(entity, 'nativeObject', None)
+        return (native or entity).timelineObject
+    except Exception:
+        return None
+
+
+def rebuild_gusset(design, occ, data):
+    """Rebuild a live gusset in place: its sketches, planes, features, joints and its own
+    bolts are deleted, the timeline is rolled back to where they were, and build_gusset
+    redraws into the SAME occurrence (anything jointed to the component keeps it), then the
+    timeline group is redone and rolled forward. Its rivnuts are left alone: they are
+    jointed to the picked holes and follow them by themselves."""
+    timeline = design.timeline
+    comp = occ.component
+    root = design.rootComponent
+    gid = data['id']
+
+    bolts = []
+    for attr in design.findAttributes(ATTR_GROUP, ATTR_GUSSET_BOLT_OF):
+        if attr.value == gid:
+            bolt = adsk.fusion.Occurrence.cast(attr.parent)
+            if bolt is not None:
+                bolts.append(bolt)
+
+    def involves(joint):
+        for side in ('occurrenceOne', 'occurrenceTwo'):
+            try:
+                o = getattr(joint, side)
+                if o is not None and (o.fullPathName == occ.fullPathName
+                                      or any(o.fullPathName == b.fullPathName for b in bolts)):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    items = []
+    for coll in (comp.sketches, comp.constructionPlanes):
+        items.extend(coll)
+    items.extend(comp.features.item(i) for i in range(comp.features.count))
+    items.extend(j for j in root.joints if involves(j))
+    items.extend(j for j in root.asBuiltJoints if involves(j))
+    items.extend(bolts)
+    groups = []
+    for obj in (_timeline_object(e) for e in items):
+        group = obj.parentGroup if obj is not None else None
+        if group is not None and all(group != g for g in groups):
+            groups.append(group)
+    for group in groups:                     # a collapsed group hides its items
+        group.isCollapsed = False
+    group = groups[0] if groups else None    # the plate's (its sketch comes first)
+    group_name = group.name if group is not None else comp.name
+    group_name = group_name.replace('+bolts', '')  # bolts get their own group now
+
+    # Positions by scanning the timeline: TimelineObject.index fails for an occurrence made
+    # inside another component (a bolt in the Hardware folder, the gusset's own occurrence),
+    # and a bolt's insert row doesn't carry the bolt's token, so those match by name.
+    tokens = {_token(getattr(e, 'nativeObject', None) or e) for e in items} - {''}
+    bolt_keys = {(b.name, b.component.name) for b in bolts}
+    deleting, kept = [], []                  # kept: the rest of its group (occurrence, rivnuts)
+    for i in range(timeline.count):
+        item = timeline.item(i)
+        if item.isGroup:
+            continue
+        entity = item.entity
+        bolt_occ = adsk.fusion.Occurrence.cast(entity)
+        if _token(entity) in tokens or (bolt_occ is not None and
+                                        (bolt_occ.name, bolt_occ.component.name) in bolt_keys):
+            deleting.append(i)
+        elif group is not None and item.parentGroup is not None and item.parentGroup == group:
+            kept.append(i)
+    if not deleting:
+        raise RuntimeError('could not find the gusset\'s timeline items')
+    start = min(deleting)
+    # The group itself is kept (its occurrence row stays in it): TimelineGroup.deleteMe(False)
+    # leaves an empty ghost group in timelineGroups, and the rebuilt items land inside it.
+    for i in sorted(deleting, reverse=True):
+        timeline.item(i).entity.deleteMe()
+    kept = [i - sum(1 for d in deleting if d < i) for i in kept]
+
+    timeline.markerPosition = start
+    # Re-resolve after the roll back: the picks are earlier in the timeline.
+    edges = [_resolve(design, t) for t in data['holes']]
+    joint_point = _resolve(design, data.get('joint_point', ''))
+    s = data['settings']
+    build_gusset(edges, s['thickness_cm'], s['margin_cm'], flip=s['flip'], constrain=True,
+                 name=comp.name, bolt=s['bolt'], washer=s['washer'],
+                 lighten=tuple(s['lighten']) if s['lighten'] else None, joint=s['joint'],
+                 joint_point=joint_point,
+                 countersink=tuple(s['countersink']) if s['countersink'] else None,
+                 standoff_cm=s['standoff_cm'], rivnuts=False, live=True,
+                 existing_occ=occ, gusset_id=gid)
+    end = timeline.markerPosition - 1
+    timeline.moveToEnd()
+    added = end - start + 1                  # the rebuilt items went in at `start`
+    kept = [i + added if i >= start else i for i in kept]
+    first, last = min([start] + kept), max([end] + kept)
+    outside = [i for i in range(start, end + 1) if timeline.item(i).parentGroup is None]
+    if outside:
+        futil.log(f'PartsGen Gusset: rebuilt timeline items {outside} landed outside its group')
+    if group is not None and group.isValid and group.count:
+        group.name = group_name
+        group.isCollapsed = True
+    elif last > first:
+        new_group = timeline.timelineGroups.add(first, last)
+        new_group.name = group_name
+        new_group.isCollapsed = True
+
+    if s['bolt']:
+        # At the end: rolled back, the Hardware folder may not exist yet (a second one would
+        # be made), and the bolts only need the rebuilt plate.
+        live = json.loads(comp.attributes.itemByName(ATTR_GROUP, ATTR_GUSSET_LIVE).value)
+        points = [(x, y) for x, y, _ in live['local']]
+        rim_r, offset = HOLE_R_CM, 0.0
+        if s['countersink']:
+            setback, _, offset = _countersink_size(s['countersink'], s['thickness_cm'])
+            rim_r = HOLE_R_CM + setback
+        bolt_start = timeline.markerPosition
+        _add_bolts(occ, comp, points, s['thickness_cm'], rim_r, s['bolt'], s['washer'],
+                   offset, gid)
+        futil.group_timeline_features(design, bolt_start, f'{comp.name} bolts')

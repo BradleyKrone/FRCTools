@@ -22,6 +22,50 @@ session.
 ---
 
 ## Lessons
+### "Execute failed due to reentrancy" toast: don't change dialog inputs in `execute`
+Setting a `TextBoxCommandInput.text` (the gusset Weight row) in `command_execute` logs "API: Command execute
+aborted due to recursion" and shows the toast, though the part still builds. **Fix:** only touch inputs from the
+preview. To locate one of these, log timestamped markers with `app.log(msg, InfoLogLevel, FileLogType)` and read
+them next to the error in `%LOCALAPPDATA%\Autodesk\Autodesk Fusion 360\<id>\logs\AppLogFile*.log`. Unsolved: Apply
+(Parts Gen re-runs its own command) still shows one toast as a *gusset* commit adds its component; OK doesn't.
+`commands/PartsGen/gusset_gen.py` (`_set_info`)
+### Point joint fails on a diagonal plate: offer a gusset-side axis along the TARGET's in-plane axes
+A vertex's JointGeometry frame is world-aligned (primary = world Z) and a rim's follows its face, so on a plate whose
+local X runs diagonally (toward the 2nd hole) no plate-X/Y helper line matched and every tube corner failed. **Fix:**
+transform the target's `primaryAxisVector`/`secondaryAxisVector`/`thirdAxisVector` into the plate frame and add a
+fixed construction line along each one that lies in the plate.
+`commands/PartsGen/gusset_gen.py` (`_in_plane_dirs`)
+
+### Rebuilding a part in place whose group keeps rows: scan the timeline, keep the group, add hardware last
+`TimelineObject.index` raises `InternalValidationError res >= 0` for an occurrence made inside another component
+(bolts in the Hardware folder -- even via `nativeObject` -- and the part's own occurrence row), and a bolt's insert row
+doesn't carry the bolt's token. `TimelineGroup.deleteMe(False)` on a group whose rows aren't all deleted leaves an
+empty ghost in `timelineGroups`. Rolling the marker back past the Hardware folder's creation makes a 2nd "Hardware (1)".
+**Fix:** find rows by scanning `timeline.item(i)` (token, or occurrence name + component name); keep the group --
+items built at the rolled-back marker land inside it; add bolts after `moveToEnd()` in their own group.
+`commands/PartsGen/gusset_gen.py` (`rebuild_gusset`)
+
+### Countersink a sheet-metal plate for flat-head bolts: a two-distance chamfer on the hole rims
+Read the head off the real bolt model (cone face `halfAngle`, outer circle) -- the 10-32 Chamfer Head is 82 deg,
+0.411". **Fix:** `chamferEdgeSets.addTwoDistancesChamferEdgeSet(rims, setback, depth, False, False)` works on a
+sheet-metal body; the first distance lands on the face. Cap the depth for thin plates and raise the bolt by the rest.
+Check fit with `TemporaryBRepManager` copies + Intersection boolean (volume 0 = no overlap); run a control too.
+`commands/PartsGen/gusset_gen.py` (`_countersink`)
+
+### "Add Bolts does nothing": the bolts were there, inside a hidden Hardware folder
+A hidden parent occurrence hides every new child (`isLightBulbOn` True but `isVisible` False). **Fix:** turn the
+Hardware folder's light bulb on whenever hardware is added to it. When a user says parts weren't added, check
+`isVisible` up the tree before debugging the insert. In MCP tests, don't hide the user's own parts (restore them).
+`commands/PartsGen/hardware_gen.py` (`_hardware_folder`)
+
+### Editing a tube in place: its profile rectangles are pinned at a CORNER, so re-place the anchors first
+Tube Edit deleted + rebuilt the occurrence, killing every joint to it (gusset, user's own) and dropping it at the
+origin. **Fix:** edit its features: wall `extentOne.distance.expression`, pattern `quantityOne`, profile/hole dims via
+`parameter.value`. `_draw_rectangle` fixes a point at corner 0, so unfix both anchors, `move()` them about the
+centre, set dims, refix -- or the tube grows off-centre with uneven walls. Body/face reads right after the edit are
+stale until the joint re-solves (`computeAll`, next script). Each MCP script is its own undo step -- count them.
+`commands/PartsGen/tube_gen.py` (`update_tube_in_place`)
+
 
 ### Parametric rigid joint that keeps a part where it was built: measure angle/offset, pick flip at creation
 A point joint's axes come from fixed directions, so the needed angle can't be predicted (a guess turned the gusset 180
@@ -2186,3 +2230,13 @@ With the belt preview up, its bodies covered the face the user wanted for Offset
 ### Ghost a preview only while one pick is active: check `SelectionCommandInput.hasFocus` in `executePreview`
 Focusing a selection input fires no event, so the preview can't react to the click itself. **Fix:** auto-focus the pick from `inputChanged` (here: Offset From once both End Circles are in) so the preview that follows sees `hasFocus`, and ghost only while it is focused *and* empty -- the pick fires another preview that goes back to opaque. Set `Component.opacity` on the preview's new components (safe: nothing else shares them).
 `commands/PartsGen/entry.py` (`_offset_face_picking`)
+
+### Read every `SelectionCommandInput` pick *before* the first timeline change -- adding an occurrence empties them
+PartsGen Tube "Between Two Faces" failed on OK with `RuntimeError: 3 : invalid argument index` at
+`face2Sel.selection(0)`, and the dialog then showed Face 2 as unselected. `_create_tube` called
+`futil.add_occurrence_in_active(...)` *before* reading the Face 1 / Face 2 picks; that timeline
+change clears the live selection inputs, so the later read found nothing. (The Spacer path hit the
+same thing via its Hardware folder occurrence.) **Fix:** grab every pick's `.entity` up front --
+through `shaft_gen._selected_entity`, which also tolerates the count/indexer race -- and only then
+create occurrences, sketches or features. The entities themselves stay valid; only the input empties.
+`commands/PartsGen/tube_gen.py` (`_create_tube`), `commands/PartsGen/hardware_gen.py` (`create_spacers`)

@@ -7,7 +7,7 @@ from . import placement
 from .shaft_gen import _occurrence_bodies_recursive
 from .shaft_gen import (_create_shaft, _hex_spacer_bore_dims_cm, delete_shaft_bearings,
                         shaft_outer_occurrence, BEARING_NONE, bearing_choices, bearing_part_name)
-from .tube_gen import _create_tube
+from .tube_gen import _create_tube, update_tube_in_place
 from .pulley_gen import (_create_pulley, BORE_HALF_HEX, BORE_TYPES, BORE_OFFSET_DEFAULT_IN,
                          ATTR_PULLEY_BORE_TYPE, ATTR_PULLEY_BORE_OFFSET, ATTR_PULLEY_ADAPTER,
                          PULLEY_BELT_WIDTH_ITEMS, pulley_outer_occurrence)
@@ -31,7 +31,8 @@ from .hardware_gen import (PART_HARDWARE, add_hardware_group, create_hardware,
                            selected_spacer_type, create_spacers, SPACER_BY_SHAFT_TYPE,
                            _hardware_folder, _hardware_parent)
 from .gusset_gen import (PART_GUSSET, add_gusset_group, set_gusset_visible,
-                         gusset_inputs_valid, create_gusset)
+                         gusset_inputs_valid, create_gusset, register_gusset_sync,
+                         unregister_gusset_sync)
 from .gear_gen import MOTION_GEARS_20DP
 from .chain_gen import MOTION_CHAIN_25, MOTION_CHAIN_35
 from ..CCDistance.CCLine import getCCLineFromEntity
@@ -260,6 +261,7 @@ def start():
     register_belt_name_sync()
     register_chain_name_sync()
     register_gear_sync()
+    register_gusset_sync()
 
     # A leftover registration from a crashed run makes registerCustomEvent return None.
     try:
@@ -287,6 +289,7 @@ def stop():
     unregister_belt_name_sync()
     unregister_chain_name_sync()
     unregister_gear_sync()
+    unregister_gusset_sync()
     try:
         app.unregisterCustomEvent(_APPLY_EVENT_ID)
     except Exception:
@@ -2834,6 +2837,27 @@ def edit_command_execute(args: adsk.core.CommandEventArgs):
         update_gear_from_dialog(_edit_target_occ, args.command.commandInputs)
         _edit_target_occ = None
         return
+
+    # A tube is edited in place too: deleting it would cascade-delete every joint made to it
+    # (a gusset's, the user's own) and drop it back at the origin. Falls through to the
+    # rebuild only when update_tube_in_place says the change can't be made in place.
+    if _edit_target_occ and _edit_target_occ.isValid:
+        stored_type = _edit_target_occ.component.attributes.itemByName(ATTR_GROUP, ATTR_PART_TYPE)
+        inputs = args.command.commandInputs
+        if (stored_type and stored_type.value == PART_TUBE
+                and inputs.itemById('part_type').selectedItem.name == PART_TUBE):
+            try:
+                updated = update_tube_in_place(_edit_target_occ, inputs)
+            except Exception:
+                futil.handle_error('PartsGen edit: tube in-place update', show_message_box=False)
+                args.executeFailed = True
+                args.executeFailedMessage = ('Parts Gen could not update the tube, so it was left '
+                                             'unchanged. See the Text Commands window for details.')
+                return
+            if updated:
+                _edit_target_occ = None
+                return
+            futil.log('PartsGen edit: tube rebuilt from scratch -- joints made to it are lost')
 
     # A spacer is rebuilt in the Hardware folder it was in (or, one made before spacers
     # moved to Hardware, in the usual one).

@@ -562,6 +562,11 @@ def _hardware_folder(design: adsk.fusion.Design):
         folder.component.attributes.add(ATTR_GROUP, ATTR_HARDWARE_FOLDER, '1')
     if active is not None:
         folder = folder.createForAssemblyContext(active)
+    if not folder.isLightBulbOn:
+        # A hidden folder hides every new part in it: they were added (and jointed) but the
+        # user saw nothing, and thought Add Bolts did nothing.
+        folder.isLightBulbOn = True
+        futil.log('PartsGen: the Hardware folder was hidden -- turned it back on')
     return folder, created
 
 
@@ -600,11 +605,13 @@ def create_hardware(inputs: adsk.core.CommandInputs, is_preview: bool = False) -
 
 
 def add_hardware_to_edges(part_name: str, edges, flip: bool = False, washer_name: str = None,
-                          offset_cm: float = 0.0, group: bool = True) -> int:
+                          offset_cm: float = 0.0, group: bool = True,
+                          added_occs: list = None) -> int:
     """Insert `part_name` (a library part, not a spacer) into every hole rim in `edges`,
     optionally on a washer, and joint it there. Returns how many were added. `group=False`
     leaves the timeline items ungrouped, for a caller that groups them with its own work
-    (Fusion can't nest timeline groups). Also used by gusset_gen for its bolts."""
+    (Fusion can't nest timeline groups). `added_occs`, if given, gets every occurrence made
+    (washers too). Also used by gusset_gen for its bolts and rivnuts."""
     part = HARDWARE_PARTS[part_name]
     design   = adsk.fusion.Design.cast(app.activeProduct)
     start_marker = design.timeline.markerPosition
@@ -675,6 +682,8 @@ def add_hardware_to_edges(part_name: str, edges, flip: bool = False, washer_name
                 occ.attributes.add(ATTR_GROUP, ATTR_HARDWARE_PART, part_name)
                 _joint(occ, edge, f'{occ.name}_joint', seat_center, into, offset_cm)
             added += 1
+            if added_occs is not None:
+                added_occs.extend(made)
         except Exception:
             futil.handle_error(f'PartsGen: {part_name} in hole {i + 1}')
             failed.append(i + 1)

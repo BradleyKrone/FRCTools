@@ -3,6 +3,7 @@ import adsk.fusion
 import math
 from ...lib import fusionAddInUtils as futil
 from . import placement
+from .shaft_gen import _selected_entity
 
 app = adsk.core.Application.get()
 
@@ -443,6 +444,17 @@ def _create_tube(inputs: adsk.core.CommandInputs, constrain: bool = True):
 
     len_type = lenTypeInp.selectedItem.name
 
+    # Read the face picks before anything touches the timeline: adding the tube's
+    # occurrence below empties the live selection inputs, and selection(0) then raises
+    # "invalid argument index" on OK.
+    face1_pick = face2_pick = None
+    if len_type == LEN_FACES:
+        face1_pick = _selected_entity(face1Sel)
+        face2_pick = _selected_entity(face2Sel)
+        if face1_pick is None or face2_pick is None:
+            futil.log('PartsGen _create_tube: face1/face2 not yet selected, skipping')
+            return
+
     design       = adsk.fusion.Design.cast(app.activeProduct)
     rootComp     = design.rootComponent
     start_marker = design.timeline.markerPosition
@@ -470,8 +482,8 @@ def _create_tube(inputs: adsk.core.CommandInputs, constrain: bool = True):
             workingComp.name = custom_name
 
         if len_type == LEN_FACES:
-            face1: adsk.fusion.BRepFace = face1Sel.selection(0).entity
-            face2: adsk.fusion.BRepFace = face2Sel.selection(0).entity
+            face1: adsk.fusion.BRepFace = face1_pick
+            face2: adsk.fusion.BRepFace = face2_pick
             centroid1       = _bbox_center(face1)
             centroid2       = _bbox_center(face2)
             ext_dir         = _extrude_direction(face1, centroid1, centroid2)
@@ -546,35 +558,15 @@ def _create_tube(inputs: adsk.core.CommandInputs, constrain: bool = True):
 
         # --- Save PartsGen attributes for right-click edit ----------------------
         try:
-            comp_attrs = workingComp.attributes
-            comp_attrs.add(ATTR_GROUP, ATTR_PART_TYPE,   PART_TUBE)
-            comp_attrs.add(ATTR_GROUP, ATTR_TUBE_WIDTH,  tubeWidthInp.expression)
-            comp_attrs.add(ATTR_GROUP, ATTR_TUBE_HEIGHT, tubeHeightInp.expression)
-            comp_attrs.add(ATTR_GROUP, ATTR_TUBE_THICK,  tubeThickInp.selectedItem.name)
-            if tubeThickInp.selectedItem.name == THICK_CUSTOM:
-                comp_attrs.add(ATTR_GROUP, ATTR_CUSTOM_THICK, customThickInp.expression)
-            _ahi = inputs.itemById('tube_add_holes')
-            _add = _ahi.value if _ahi else False
-            comp_attrs.add(ATTR_GROUP, ATTR_ADD_HOLES, str(_add))
-            if _add:
-                _hsi = inputs.itemById('hole_size')
-                if _hsi:
-                    comp_attrs.add(ATTR_GROUP, ATTR_HOLE_SIZE, _hsi.selectedItem.name)
-                    if _hsi.selectedItem.name == HOLE_CUSTOM:
-                        _hdi = inputs.itemById('hole_diameter')
-                        if _hdi:
-                            comp_attrs.add(ATTR_GROUP, ATTR_HOLE_DIAM, _hdi.expression)
             if len_type == LEN_FACES:
                 d = math.sqrt(
                     (centroid2.x - centroid1.x) ** 2 +
                     (centroid2.y - centroid1.y) ** 2 +
                     (centroid2.z - centroid1.z) ** 2
                 )
-                comp_attrs.add(ATTR_GROUP, ATTR_LEN_EXPR, f'{d / IN_TO_CM:.6g} in')
+                _save_tube_attrs(workingComp, inputs, f'{d / IN_TO_CM:.6g} in', custom_name)
             else:
-                comp_attrs.add(ATTR_GROUP, ATTR_LEN_EXPR, custom_len_expr)
-            if custom_name:
-                comp_attrs.add(ATTR_GROUP, ATTR_CUSTOM_NAME, custom_name)
+                _save_tube_attrs(workingComp, inputs, custom_len_expr, custom_name)
         except Exception:
             futil.log('PartsGen: failed to save tube attributes')
 
@@ -607,3 +599,211 @@ def _create_tube(inputs: adsk.core.CommandInputs, constrain: bool = True):
         except Exception:
             pass
         futil.handle_error('PartsGen _create_tube', show_message_box=True)
+
+
+# ===========================================================================
+# Attributes + in-place edit
+# ===========================================================================
+
+_TUBE_ATTR_KEYS = (ATTR_PART_TYPE, ATTR_TUBE_WIDTH, ATTR_TUBE_HEIGHT, ATTR_TUBE_THICK,
+                   ATTR_CUSTOM_THICK, ATTR_ADD_HOLES, ATTR_HOLE_SIZE, ATTR_HOLE_DIAM,
+                   ATTR_LEN_EXPR, ATTR_CUSTOM_NAME)
+
+
+def _save_tube_attrs(comp: adsk.fusion.Component, inputs: adsk.core.CommandInputs,
+                     len_expr: str, custom_name: str):
+    """Store the dialog's tube settings on `comp` for the right-click Edit. Old values are
+    removed first, so an in-place edit doesn't leave e.g. a stale custom hole size behind."""
+    comp_attrs = comp.attributes
+    for key in _TUBE_ATTR_KEYS:
+        old = comp_attrs.itemByName(ATTR_GROUP, key)
+        if old:
+            old.deleteMe()
+    tubeThickInp = inputs.itemById('tube_thickness')
+    comp_attrs.add(ATTR_GROUP, ATTR_PART_TYPE,   PART_TUBE)
+    comp_attrs.add(ATTR_GROUP, ATTR_TUBE_WIDTH,  inputs.itemById('tube_width').expression)
+    comp_attrs.add(ATTR_GROUP, ATTR_TUBE_HEIGHT, inputs.itemById('tube_height').expression)
+    comp_attrs.add(ATTR_GROUP, ATTR_TUBE_THICK,  tubeThickInp.selectedItem.name)
+    if tubeThickInp.selectedItem.name == THICK_CUSTOM:
+        comp_attrs.add(ATTR_GROUP, ATTR_CUSTOM_THICK, inputs.itemById('custom_thickness').expression)
+    _ahi = inputs.itemById('tube_add_holes')
+    _add = _ahi.value if _ahi else False
+    comp_attrs.add(ATTR_GROUP, ATTR_ADD_HOLES, str(_add))
+    if _add:
+        _hsi = inputs.itemById('hole_size')
+        if _hsi:
+            comp_attrs.add(ATTR_GROUP, ATTR_HOLE_SIZE, _hsi.selectedItem.name)
+            if _hsi.selectedItem.name == HOLE_CUSTOM:
+                _hdi = inputs.itemById('hole_diameter')
+                if _hdi:
+                    comp_attrs.add(ATTR_GROUP, ATTR_HOLE_DIAM, _hdi.expression)
+    comp_attrs.add(ATTR_GROUP, ATTR_LEN_EXPR, len_expr)
+    if custom_name:
+        comp_attrs.add(ATTR_GROUP, ATTR_CUSTOM_NAME, custom_name)
+
+
+def _hole_layout(w_cm: float, h_cm: float) -> tuple:
+    """What decides a tube's hole pattern across its walls (see _add_face_holes): the hole
+    count across each wall, and whether the wall is too narrow to get holes at all."""
+    return tuple((int(x / IN_TO_CM + 1e-9), x / IN_TO_CM < 0.9) for x in (w_cm, h_cm))
+
+
+def update_tube_in_place(occ: adsk.fusion.Occurrence, inputs: adsk.core.CommandInputs) -> bool:
+    """Apply the Edit dialog's settings to an existing tube by changing its own features --
+    wall extrude length, profile dimensions, hole diameter, hole-pattern counts -- instead of
+    deleting and rebuilding it. The occurrence, its body and its faces stay the same objects,
+    so the joints made to the tube (and its position) survive; deleting the occurrence
+    would cascade-delete every one of them.
+
+    Returns False, having changed nothing, when the edit can't be done in place (a tube
+    from before this layout, a Between-Two-Faces tube whose length changed, or a width /
+    height change that changes the hole layout); the caller then rebuilds it. Raises if it
+    fails part-way, so the caller can fail the command and Fusion rolls the edit back.
+    """
+    comp = occ.component
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    um = design.unitsManager
+
+    # --- New settings from the dialog ----------------------------------------
+    w_cm = inputs.itemById('tube_width').value
+    h_cm = inputs.itemById('tube_height').value
+    thick_name = inputs.itemById('tube_thickness').selectedItem.name
+    t_cm = (inputs.itemById('custom_thickness').value if thick_name == THICK_CUSTOM
+            else THICKNESS_MAP[thick_name])
+    if w_cm <= 0 or h_cm <= 0 or t_cm <= 0 or t_cm >= min(w_cm, h_cm) / 2.0:
+        return False
+    if inputs.itemById('length_type').selectedItem.name == LEN_FACES:
+        return False
+    len_expr = inputs.itemById('custom_length').expression
+    holes_inp = inputs.itemById('tube_add_holes')
+    want_holes = holes_inp is not None and holes_inp.value
+    hole_diam_cm = None
+    if want_holes:
+        size_name = inputs.itemById('hole_size').selectedItem.name
+        hole_diam_cm = (inputs.itemById('hole_diameter').value if size_name == HOLE_CUSTOM
+                        else HOLE_SIZE_MAP[size_name])
+    name_inp = inputs.itemById('custom_name')
+    custom_name = name_inp.value.strip() if name_inp is not None else ''
+
+    # --- The tube's existing features (as _create_tube builds them) ----------
+    profile_sk = comp.sketches.itemByName('TubeProfile')
+    if profile_sk is None or profile_sk.sketchDimensions.count != 4:
+        futil.log('PartsGen tube edit: no TubeProfile sketch with 4 dimensions -- rebuilding')
+        return False
+    extrudes = comp.features.extrudeFeatures
+    ops = adsk.fusion.FeatureOperations
+    wall = next((e for e in extrudes if e.operation == ops.NewBodyFeatureOperation), None)
+    if wall is None or wall.bodies.count != 1:
+        futil.log('PartsGen tube edit: no wall extrude -- rebuilding')
+        return False
+    body = wall.bodies.item(0)
+    seed_cuts = [e for e in extrudes if e.operation == ops.CutFeatureOperation]
+    patterns = list(comp.features.rectangularPatternFeatures)
+    seed_sketches = [s for s in comp.sketches if s.name.startswith('SeedHole')]
+    has_holes = bool(seed_cuts or patterns)
+
+    dims = profile_sk.sketchDimensions
+    old_w, old_h = dims.item(0).parameter.value, dims.item(1).parameter.value
+    old_t = (old_w - dims.item(2).parameter.value) / 2.0
+    if has_holes and want_holes and _hole_layout(old_w, old_h) != _hole_layout(w_cm, h_cm):
+        futil.log('PartsGen tube edit: width/height change alters the hole layout -- rebuilding')
+        return False
+
+    wall_extent = adsk.fusion.DistanceExtentDefinition.cast(wall.extentOne)
+    if wall_extent is None:
+        # Built Between Two Faces: its length comes from those faces. Fine as long as the
+        # length wasn't changed in the dialog (it shows the measured length).
+        stored = comp.attributes.itemByName(ATTR_GROUP, ATTR_LEN_EXPR)
+        try:
+            same_len = stored is not None and abs(
+                um.evaluateExpression(stored.value, 'cm') -
+                um.evaluateExpression(len_expr, 'cm')) < 1e-4
+        except Exception:
+            same_len = False
+        if not same_len:
+            futil.log('PartsGen tube edit: Between-Two-Faces tube length changed -- rebuilding')
+            return False
+
+    # The rectangles are each pinned by a fixed point at their first corner, not their
+    # centre, so a dimension change alone would grow them from that corner (off-centre,
+    # with uneven walls). Re-place both anchors about the profile's centre first.
+    anchors = [p for p in profile_sk.sketchPoints
+               if p.isFixed and p != profile_sk.originPoint]
+    ends = [pt.geometry for ln in profile_sk.sketchCurves.sketchLines
+            for pt in (ln.startSketchPoint, ln.endSketchPoint)]
+    if len(anchors) != 2 or not ends:
+        futil.log('PartsGen tube edit: profile anchors not found -- rebuilding')
+        return False
+    cx = sum(p.x for p in ends) / len(ends)
+    cy = sum(p.y for p in ends) / len(ends)
+    anchors.sort(key=lambda p: -math.hypot(p.geometry.x - cx, p.geometry.y - cy))
+    outer_anchor, inner_anchor = anchors
+
+    # --- Nothing changed yet; from here on, failures raise ---------------------
+    profile_changed = (abs(w_cm - old_w) > 1e-6 or abs(h_cm - old_h) > 1e-6
+                       or abs(t_cm - old_t) > 1e-6)
+    if profile_changed:
+        targets = ((outer_anchor, w_cm, h_cm),
+                   (inner_anchor, w_cm - 2 * t_cm, h_cm - 2 * t_cm))
+        for anchor, _, _ in targets:
+            anchor.isFixed = False
+        for anchor, aw, ah in targets:
+            g = anchor.geometry
+            anchor.move(adsk.core.Vector3D.create(cx - aw / 2.0 - g.x,
+                                                  cy - ah / 2.0 - g.y, 0.0))
+        dims.item(0).parameter.value = w_cm
+        dims.item(1).parameter.value = h_cm
+        dims.item(2).parameter.value = w_cm - 2 * t_cm
+        dims.item(3).parameter.value = h_cm - 2 * t_cm
+        for anchor, _, _ in targets:
+            anchor.isFixed = True
+
+    if wall_extent is not None:
+        wall_extent.distance.expression = len_expr
+
+    if has_holes and not want_holes:
+        # Features before their sketches, newest first.
+        for item in reversed(patterns):
+            item.deleteMe()
+        for item in reversed(seed_cuts):
+            item.deleteMe()
+        for item in reversed(seed_sketches):
+            item.deleteMe()
+    elif has_holes:
+        for sk in seed_sketches:
+            for dim in sk.sketchDimensions:
+                if adsk.fusion.SketchDiameterDimension.cast(dim):
+                    dim.parameter.value = hole_diam_cm
+        # Each seed cut runs the tube's full depth across its wall (see _add_face_holes).
+        for cut in seed_cuts:
+            depth = adsk.fusion.DistanceExtentDefinition.cast(cut.extentOne)
+            if depth is None:
+                continue
+            old_depth = abs(depth.distance.value) - 0.25
+            across = h_cm if abs(old_depth - old_h) < abs(old_depth - old_w) else w_cm
+            depth.distance.value = math.copysign(across + 0.25, depth.distance.value)
+        if wall_extent is not None:
+            for pat in patterns:
+                pat.quantityOne.expression = f'max(1; floor(({len_expr}) / 1 in))'
+    elif want_holes:
+        start_face = wall.startFaces.item(0)
+        _, axis = start_face.evaluator.getNormalAtPoint(start_face.pointOnFace)
+        _add_face_holes(comp, body, hole_diam_cm, axis,
+                        len_expr if wall_extent is not None else None)
+
+    if custom_name:
+        comp.name = custom_name
+    elif profile_changed or comp.attributes.itemByName(ATTR_GROUP, ATTR_CUSTOM_NAME):
+        comp.name = (f'Tube_{w_cm / IN_TO_CM:.4g}x{h_cm / IN_TO_CM:.4g}'
+                     f'_T{t_cm / IN_TO_CM:.4g}in')
+
+    stored_len = len_expr
+    if wall_extent is None:
+        stored = comp.attributes.itemByName(ATTR_GROUP, ATTR_LEN_EXPR)
+        stored_len = stored.value if stored else len_expr
+    _save_tube_attrs(comp, inputs, stored_len, custom_name)
+
+    if not profile_sk.isFullyConstrained:
+        futil.log('PartsGen tube edit: TubeProfile is not fully constrained after the edit')
+    futil.log(f'PartsGen tube edit: updated {comp.name} in place')
+    return True
