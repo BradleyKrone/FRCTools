@@ -3,6 +3,7 @@ import adsk.fusion
 import math
 import uuid
 from ...lib import fusionAddInUtils as futil
+from . import placement
 
 app = adsk.core.Application.get()
 
@@ -1113,7 +1114,11 @@ def _add_bearing(workingOcc: adsk.fusion.Occurrence,
         moved = source_pt.copy()
         moved.transformBy(xform)
         xform.translation = moved.vectorTo(target_pt)
-        bearing_occ.transform2 = xform
+        # `xform` is a world-space move from where the bearing sits now -- the group's
+        # position, which isn't the origin when the Move triad placed the shaft elsewhere.
+        placed = bearing_occ.transform2.copy()
+        placed.transformBy(xform)
+        bearing_occ.transform2 = placed
 
         bearing_occ.attributes.add(ATTR_GROUP, ATTR_BEARING_OWNER, shaft_uid)
 
@@ -1294,17 +1299,19 @@ def _create_shaft(inputs: adsk.core.CommandInputs, constrain: bool = True,
     # to drop the joint-solved positions and orphan the bearing joints.
     groupOcc = None
     try:
+        # The top-level occurrence goes where the dialog's Move triad is (placement.py;
+        # identity unless the shaft is built at the origin with no Reference Point).
         if constrain and bearing_part is not None:
-            groupOcc = rootComp.occurrences.addNewComponent(trans)
+            groupOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
             groupOcc.component.attributes.add(ATTR_GROUP, ATTR_SHAFT_GROUP, shaft_uid)
             workingOcc = groupOcc.component.occurrences.addNewComponent(
                 trans).createForAssemblyContext(groupOcc)
         elif parent_occ is not None:
             parent_native = parent_occ.nativeObject or parent_occ
             workingOcc = parent_native.component.occurrences.addNewComponent(
-                trans).createForAssemblyContext(parent_occ)
+                placement.origin_transform()).createForAssemblyContext(parent_occ)
         else:
-            workingOcc = rootComp.occurrences.addNewComponent(trans)
+            workingOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
     except RuntimeError:
         futil.popup_error(
             'Cannot create shaft: this document is in Part Design mode, '

@@ -3,6 +3,8 @@ import adsk.fusion
 import os
 from ...lib import fusionAddInUtils as futil
 from ... import config
+from . import placement
+from .shaft_gen import _occurrence_bodies_recursive
 from .shaft_gen import (_create_shaft, _hex_spacer_bore_dims_cm, delete_shaft_bearings,
                         shaft_outer_occurrence, BEARING_NONE, bearing_choices, bearing_part_name)
 from .tube_gen import _create_tube
@@ -688,6 +690,15 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     customNameInp = partInputs.addStringValueInput('custom_name', 'Component Name', '')
     customNameInp.tooltip = 'Leave blank to use the automatically generated name.'
 
+    # --- Move (triad; see placement.py) ---------------------------------------
+    # Only for parts built at the origin -- shown/hidden by _update_move_visibility.
+    moveTriad = placeInputs.addTriadCommandInput('move_triad', adsk.core.Matrix3D.create())
+    moveTriad.tooltip = ('Drag the arrows/rings in the canvas (or type values) to move the '
+                         'new part away from the origin before OK.')
+    moveTriad.setFullVisibility(True)
+    moveTriad.hideAllScaling()
+    moveTriad.setFlipVisibility(False)
+
     # --- Shaft group ---------------------------------------------------------
     shaftTypeInp = partInputs.addDropDownCommandInput(
         'shaft_type', 'Shaft Type', adsk.core.DropDownStyles.TextListDropDownStyle
@@ -913,6 +924,11 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     # A fresh list per dialog: Apply opens the next dialog *before* the pre-empted one is
     # destroyed, so a shared list would be emptied by the old dialog's destroy and take the
     # new dialog's handlers with it (blank thumbnail picker, dead inputs).
+    _update_move_visibility(inputs)
+    global _triad_dragging
+    _triad_dragging = False
+    _clear_stand_in(forget=True)    # an Apply's previous dialog may still show one
+
     global local_handlers
     handlers = local_handlers = []
     futil.add_handler(args.command.execute,        command_execute,        local_handlers=handlers)
@@ -933,6 +949,7 @@ def _hardware_html(args: adsk.core.HTMLEventArgs):
         hwPartInp = args.browserCommandInput.parentCommand.commandInputs.itemById('hw_part')
         if hwPartInp is not None:
             _refresh_inputs(hwPartInp)
+            _update_move_visibility(args.browserCommandInput.parentCommand.commandInputs)
 
 
 # ===========================================================================
@@ -945,7 +962,10 @@ def command_input_changed(args: adsk.core.InputChangedEventArgs):
         _apply_state = _save_apply_state(args.input.parentCommand.commandInputs)
         app.fireCustomEvent(_APPLY_EVENT_ID)
         return
+    global _triad_dragging
+    _triad_dragging = args.input.id == 'move_triad'
     _refresh_inputs(args.input)
+    _update_move_visibility(args.input.parentCommand.commandInputs)
 
 
 # Not carried over by Apply: the button itself and the name override (it named the part
@@ -1477,6 +1497,17 @@ def _run_part_creation(inputs: adsk.core.CommandInputs, show_message_box: bool,
     result; the shaft and tube use it to skip their (slow) sketch constraining.
     """
     part_type = _part_type(inputs)
+    # The generators build their top-level occurrence at the Move triad (placement.py).
+    placement.set_origin_transform(_move_transform(inputs))
+    try:
+        return _build_part(inputs, part_type, show_message_box, is_preview)
+    finally:
+        placement.set_origin_transform(None)
+
+
+def _build_part(inputs: adsk.core.CommandInputs, part_type: str, show_message_box: bool,
+                is_preview: bool):
+    """_run_part_creation's dispatch."""
     try:
         ref_face = None
         if not part_type:
@@ -1511,6 +1542,137 @@ def _run_part_creation(inputs: adsk.core.CommandInputs, show_message_box: bool,
 
 def command_execute(args: adsk.core.CommandEventArgs):
     _run_part_creation(args.command.commandInputs, show_message_box=True)
+
+
+# ===========================================================================
+# Move triad -- drag a part built at the origin away before OK
+# ===========================================================================
+# Each preview (and execute) builds the part with its top-level occurrence created at the
+# triad's transform (placement.py) -- created there, not moved there afterwards: a later
+# transform2 change is an uncaptured position that the next timeline compute throws away.
+
+def _placed_at_origin(inputs: adsk.core.CommandInputs) -> bool:
+    """True when the dialog's part is built at the origin, not placed on picked geometry."""
+    part_type = _part_type(inputs)
+    if part_type in (PART_PULLEY, PART_SPROCKET):
+        return True
+    if part_type == PART_GEAR:
+        return selected_pitch_circles(inputs) is None     # a C-C pair sits on its circles
+    if part_type == PART_TUBE:
+        lenTypeInp = inputs.itemById('length_type')
+        return (lenTypeInp is not None and lenTypeInp.selectedItem is not None
+                and lenTypeInp.selectedItem.name == LEN_CUSTOM)
+    if part_type == PART_SHAFT or (part_type == PART_HARDWARE
+                                   and selected_spacer_type(inputs) is not None):
+        refPointSel = inputs.itemById('ref_point_selection')
+        return refPointSel is None or refPointSel.selectionCount == 0
+    return False    # belt, chain, hardware in holes: placed on their picks
+
+
+def _update_move_visibility(inputs: adsk.core.CommandInputs):
+    """Show the Move triad only for a part that is built at the origin."""
+    try:
+        triad = inputs.itemById('move_triad')
+        if triad is not None:
+            triad.isVisible = _placed_at_origin(inputs)
+    except Exception:
+        futil.handle_error('PartsGen move triad visibility', show_message_box=False)
+
+
+def _move_transform(inputs: adsk.core.CommandInputs):
+    """The triad's move (no scale), or None when it is hidden or hasn't been moved."""
+    triad = inputs.itemById('move_triad')
+    if triad is None or not triad.isVisible or not _placed_at_origin(inputs):
+        return None
+    # `transform`, not `positionTransform`: the latter stayed identity while dragging
+    # (verified live). Scaling controls are hidden, so this is only move + rotate.
+    xform = triad.transform
+    if xform.isEqualTo(adsk.core.Matrix3D.create()):
+        return None
+    return xform
+
+
+# ---------------------------------------------------------------------------
+# Stand-in while dragging the Move triad. Fusion reruns executePreview from scratch on every
+# input change, so dragging the triad rebuilt the whole part each mouse step (jerky). Instead,
+# after each full preview we keep transient copies of the part's bodies (TemporaryBRepManager,
+# in the part's own frame, so they survive the preview rollback), and while the triad is the
+# input being changed the preview skips the build and only draws those copies as custom
+# graphics at the triad -- copy + draw + move each measured < 1 ms. Fusion reports no "drag
+# ended", so the stand-in stays until another input changes (full rebuild) or OK (execute
+# always builds the real part: isValidResult stays False on a stand-in tick).
+# ---------------------------------------------------------------------------
+_triad_dragging   = False   # the last input change was the Move triad
+_stand_in_bodies  = None    # [(transient BRepBody in part frame, Appearance or None)]
+_stand_in_group   = None    # CustomGraphicsGroup drawing them
+
+
+def _new_occurrence_marks():
+    """[(component, assembly context, occurrence count)] for the places a generator adds its
+    top-level occurrence: the root, and the active component (gears)."""
+    design = adsk.fusion.Design.cast(app.activeProduct)
+    if design is None:
+        return []
+    marks = [(design.rootComponent, None, design.rootComponent.occurrences.count)]
+    active = design.activeOccurrence
+    if active is not None:
+        marks.append((active.component, active, active.component.occurrences.count))
+    return marks
+
+
+def _capture_stand_in(marks, build_xform):
+    """Keep transient copies of every body the build just added, moved back to the part's own
+    frame (undoing `build_xform`, where the triad had put it)."""
+    global _stand_in_bodies
+    _stand_in_bodies = None
+    tbm = adsk.fusion.TemporaryBRepManager.get()
+    to_part = build_xform.copy() if build_xform is not None else adsk.core.Matrix3D.create()
+    to_part.invert()
+    bodies = []
+    for comp, ctx, count in marks:
+        for i in range(count, comp.occurrences.count):
+            occ = comp.occurrences.item(i)
+            if ctx is not None:
+                occ = occ.createForAssemblyContext(ctx)
+            for body in _occurrence_bodies_recursive(occ):
+                if not body.isVisible:
+                    continue
+                temp = tbm.copy(body)          # a proxy copies in world space
+                tbm.transform(temp, to_part)
+                bodies.append((temp, body.appearance))
+    _stand_in_bodies = bodies or None
+
+
+def _draw_stand_in(xform: adsk.core.Matrix3D):
+    """Draw the cached copies at `xform`, reusing the graphics if they're still alive."""
+    global _stand_in_group
+    group = _stand_in_group
+    if group is None or not group.isValid:
+        design = adsk.fusion.Design.cast(app.activeProduct)
+        group = _stand_in_group = design.rootComponent.customGraphicsGroups.add()
+        for temp, appearance in _stand_in_bodies:
+            cg = group.addBRepBody(temp)
+            if appearance is not None:
+                try:
+                    cg.color = adsk.fusion.CustomGraphicsAppearanceColorEffect.create(appearance)
+                except Exception:
+                    pass
+    for i in range(group.count):
+        group.item(i).transform = xform
+
+
+def _clear_stand_in(forget: bool = False):
+    """Remove the stand-in graphics (and with `forget`, the cached copies too)."""
+    global _stand_in_group, _stand_in_bodies
+    if _stand_in_group is not None:
+        try:
+            if _stand_in_group.isValid:
+                _stand_in_group.deleteMe()
+        except Exception:
+            pass
+        _stand_in_group = None
+    if forget:
+        _stand_in_bodies = None
 
 
 def _preview_parent_comp():
@@ -1608,10 +1770,28 @@ def _restore_preview_selectable():
 
 
 def command_preview(args: adsk.core.CommandEventArgs):
+    inputs = args.command.commandInputs
+    # Dragging the Move triad: draw the cached stand-in instead of rebuilding the part.
+    move_xform = _move_transform(inputs)
+    if _triad_dragging and _stand_in_bodies:
+        try:
+            _clear_ref_face_highlight()     # it marks the old spot
+            _draw_stand_in(move_xform or adsk.core.Matrix3D.create())
+            return                          # isValidResult stays False: OK builds the part
+        except Exception:
+            futil.handle_error('PartsGen Move stand-in', show_message_box=False)
+    triad = inputs.itemById('move_triad')
+    marks = _new_occurrence_marks() if triad is not None and triad.isVisible else None
+    _clear_stand_in(forget=marks is None)
     parent_comp = _preview_parent_comp()
     occ_count_before = parent_comp.occurrences.count if parent_comp is not None else 0
     try:
         _command_preview(args)
+        if marks is not None:
+            try:
+                _capture_stand_in(marks, move_xform)
+            except Exception:
+                futil.handle_error('PartsGen capture Move stand-in', show_message_box=False)
     finally:
         try:
             ghost = _offset_face_picking(args.command.commandInputs)
@@ -1881,6 +2061,7 @@ def command_destroy(args: adsk.core.CommandEventArgs, handlers: list):
         return
     local_handlers = []
     _clear_ref_face_highlight()
+    _clear_stand_in(forget=True)
     _restore_preview_selectable()
     try:
         app.activeViewport.refresh()

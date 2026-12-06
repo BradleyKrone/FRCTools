@@ -12,6 +12,7 @@ import math
 import uuid
 from ...lib import fusionAddInUtils as futil
 from ... import config
+from . import placement
 from .shaft_gen import _insert_bearing, _true_face_normal, _hide_joint, _draw_circle
 
 app = adsk.core.Application.get()
@@ -960,13 +961,14 @@ def _create_pulley(inputs: adsk.core.CommandInputs, is_preview: bool = False):
     # in afterwards (moveToComponent) drops joint-solved positions (LESSONS_LEARNED.md).
     groupOcc = None
     try:
+        # The top-level occurrence goes where the dialog's Move triad is (placement.py).
         if adapter_part is not None and not is_preview:
-            groupOcc = rootComp.occurrences.addNewComponent(trans)
+            groupOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
             groupOcc.component.attributes.add(ATTR_GROUP, ATTR_PULLEY_GROUP, pulley_uid)
             workingOcc = groupOcc.component.occurrences.addNewComponent(
                 trans).createForAssemblyContext(groupOcc)
         else:
-            workingOcc = rootComp.occurrences.addNewComponent(trans)
+            workingOcc = rootComp.occurrences.addNewComponent(placement.origin_transform())
     except RuntimeError:
         _warn('Cannot create pulley: this document is in Part Design mode, '
               'which only supports a single component.\n\n'

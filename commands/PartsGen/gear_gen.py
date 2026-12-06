@@ -22,6 +22,7 @@ import adsk.fusion
 import math
 import uuid
 from ...lib import fusionAddInUtils as futil
+from . import placement
 from .shaft_gen import _draw_circle, _hide_joint, _world_plane, _world_face_normal
 from .pulley_gen import (ATTR_GROUP, ATTR_PART_TYPE, ATTR_CUSTOM_NAME,
                          BORE_HALF_HEX, BORE_SPLINEXS, BORE_TYPES,
@@ -473,7 +474,7 @@ def _create_gear(inputs: adsk.core.CommandInputs, is_preview: bool = False) -> b
 
     design = adsk.fusion.Design.cast(app.activeProduct)
     start_marker = design.timeline.markerPosition
-    occ = _new_occurrence(None, is_preview)
+    occ = _new_occurrence(placement.origin_transform(), is_preview)   # the Move triad
     if occ is None:
         return False
     comp = occ.component

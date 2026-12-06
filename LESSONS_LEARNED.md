@@ -23,6 +23,23 @@ session.
 
 ## Lessons
 
+### Smooth manipulator drags: draw a cached stand-in, don't rebuild the part per tick
+Every triad drag step reruns `executePreview` from scratch, so rebuilding the part per tick is jerky. **Fix:** after
+each full preview, `TemporaryBRepManager.copy()` the new bodies (a proxy copies in world space; `tbm.transform` them
+back to the part frame) -- transients survive the preview rollback. On ticks where the triad was the changed input,
+skip the build and draw them with `customGraphicsGroups.add().addBRepBody(temp)` + `entity.transform = triad.transform`
+(`CustomGraphicsAppearanceColorEffect` keeps the look). Copy/draw/move each < 1 ms. Leave `isValidResult` False.
+`commands/PartsGen/entry.py` (`_capture_stand_in`, `_draw_stand_in`)
+
+### Let the user move a new part *inside* the dialog: `TriadCommandInput`, and *create* the occurrence there
+Parts built at the origin vanish inside the robot. **Fix:** `addTriadCommandInput(id, Matrix3D.create())` (hide
+scaling/flips) and read **`triad.transform`** -- `positionTransform` stayed identity while dragging. Pass it to
+`occurrences.addNewComponent(xform)` for the part's top-level occurrence; that position survives `computeAll`. Moving
+it afterwards does not: a `transform2` set is an uncaptured position that the next compute reverts (the preview never
+moved), and inside a command `snapshots.hasPendingSnapshot` reads False so it can't be captured either. Code that
+then places children with `child.transform2 = worldXform` must compose with the child's current pose.
+`commands/PartsGen/placement.py`, `entry.py` (`_run_part_creation`), `shaft_gen.py` (`_add_bearing`)
+
 ### CAM adaptive ramp angle comes from the tool, not the op
 `adaptive2d`'s `rampAngle` defaults to the expression `tool_rampAngle` (the tool preset's `ramp-angle`, 2 deg), and
 ramp feed is `tool_feedRamp`. **Fix:** set `rampAngle` (e.g. `'5 deg'`) and `tool_feedRamp` on the op explicitly.

@@ -2,6 +2,7 @@ import adsk.core
 import adsk.fusion
 import math
 from ...lib import fusionAddInUtils as futil
+from . import placement
 
 app = adsk.core.Application.get()
 
@@ -440,7 +441,7 @@ def _create_tube(inputs: adsk.core.CommandInputs, constrain: bool = True):
     design       = adsk.fusion.Design.cast(app.activeProduct)
     rootComp     = design.rootComponent
     start_marker = design.timeline.markerPosition
-    trans        = adsk.core.Matrix3D.create()
+    trans        = placement.origin_transform()    # the dialog's Move triad
     try:
         workingOcc   = rootComp.occurrences.addNewComponent(trans)
     except RuntimeError:

@@ -15,6 +15,7 @@ import adsk.fusion
 import math
 from ...lib import fusionAddInUtils as futil
 from ... import config
+from . import placement
 from .pulley_gen import (
     _engrave_label_face,
     _offset_xy_plane,
@@ -586,7 +587,7 @@ def _create_sprocket(inputs: adsk.core.CommandInputs):
     design   = adsk.fusion.Design.cast(app.activeProduct)
     rootComp = design.rootComponent
     start_marker = design.timeline.markerPosition
-    trans    = adsk.core.Matrix3D.create()
+    trans    = placement.origin_transform()    # the dialog's Move triad
 
     try:
         workingOcc = rootComp.occurrences.addNewComponent(trans)
