@@ -4,7 +4,8 @@ import uuid
 import adsk.core
 import adsk.fusion
 from ...lib import fusionAddInUtils as futil
-from .shaft_gen import ATTR_GROUP, _hide_joint
+from .shaft_gen import (ATTR_GROUP, _hide_joint, _native, _world_xform, _world_circle,
+                        _true_face_normal)
 from .hardware_gen import (HARDWARE_CATEGORIES, HARDWARE_PARTS, _hole_frame, _selected_edges,
                            add_hardware_to_edges)
 
@@ -31,7 +32,13 @@ app = adsk.core.Application.get()
 # Pockets are drawn like the outline (fixed centre points, one radius + equal, tangent lines),
 # so the sketch stays fully constrained.
 #
-# build_gusset() takes edges, not dialog inputs, so MCP scripts can drive it directly.
+# Pick modes: Auto (the default) -- click the face the gusset lies on, on each of two tubes,
+# and auto_hole_edges() picks Holes per Part holes on each: one straight row along the tube
+# (on a two-row face, the row nearer the other tube's middle), the ones nearest the other
+# tube. Manual -- click every hole rim yourself.
+#
+# build_gusset() takes edges, not dialog inputs, so MCP scripts can drive it directly
+# (auto_hole_edges() turns two faces into those edges).
 # ---------------------------------------------------------------------------
 PART_GUSSET = 'Gusset'
 
@@ -40,6 +47,12 @@ HOLE_DIAM_IN = 13 / 64           # 10-32 clearance, the same size Tube's 10-32 h
 HOLE_R_CM = HOLE_DIAM_IN * IN_TO_CM / 2
 MARGIN_DEFAULT_IN = 0.5          # flush with a 1" / 2" tube face for holes on its centre line
 MIN_EDGE_WALL_CM = 0.05 * IN_TO_CM    # margin must leave this much metal outside a hole
+
+MODE_AUTO   = 'Auto (pick 2 tube faces)'
+MODE_MANUAL = 'Manual (pick holes)'
+PER_PART_DEFAULT = 3
+PER_PART_MAX = 8
+ROW_TOL_CM = 0.05 * IN_TO_CM     # holes this close across the tube are in one row
 
 THICK_CUSTOM = 'Custom'
 THICKNESS_IN = {
@@ -130,15 +143,32 @@ def add_gusset_group(inputs: adsk.core.CommandInputs, visible: bool):
     "Add-ons" (bolts, washers, rivnuts). entry.py shows them only for the Gusset part type."""
     children = _new_group(inputs, 'gusset_group', 'Gusset', visible)
 
+    modeInp = children.addDropDownCommandInput(
+        'gusset_mode', 'Pick', adsk.core.DropDownStyles.TextListDropDownStyle)
+    modeInp.listItems.add(MODE_AUTO, True, '')
+    modeInp.listItems.add(MODE_MANUAL, False, '')
+    modeInp.tooltip = ('Auto: click the face the gusset lies on, on each of the two tubes, and '
+                       'the holes are picked for you. Manual: click every hole rim yourself.')
+
+    facesInp = children.addSelectionInput(
+        'gusset_faces', 'Tube Faces', 'Click the face the gusset lies on, on each of the two tubes')
+    facesInp.addSelectionFilter('PlanarFaces')
+    facesInp.tooltip = ('Click the flat face the gusset should lie on, on each of the two tubes '
+                        '(both faces on one plane, e.g. both top faces). The gusset bolts to '
+                        'Holes per Part holes on each: one straight row along the tube, the '
+                        'ones nearest the other tube.')
+
+    perPartInp = children.addIntegerSpinnerCommandInput(
+        'gusset_per_part', 'Holes per Part', 1, PER_PART_MAX, 1, PER_PART_DEFAULT)
+    perPartInp.tooltip = 'How many bolt holes the gusset uses on each tube.'
+
     holesInp = children.addSelectionInput(
         'gusset_holes', 'Holes', 'Click the rim of each hole, on the face the gusset lies on')
     holesInp.addSelectionFilter('CircularEdges')
-    # No upper limit. The minimum is 2 only while Gusset is the part type (entry.py), so a
-    # hidden, empty pick never blocks OK for the other parts.
-    holesInp.setSelectionLimits(2 if visible else 0, 0)
     holesInp.tooltip = ('Click the circular edge of each hole the gusset should bolt to, on the '
                         'face it should lie on. All holes must be on one flat plane. The gusset '
                         'gets a 10-32 clearance hole (13/64") at each one.')
+    _apply_mode(inputs, visible)
 
     thickInp = children.addDropDownCommandInput(
         'gusset_thickness', 'Thickness', adsk.core.DropDownStyles.TextListDropDownStyle)
@@ -185,7 +215,7 @@ def add_gusset_group(inputs: adsk.core.CommandInputs, visible: bool):
                                      futil.inchValue(POCKET_SPAN_DEFAULT_IN))
     spanInp.tooltip = 'Pockets longer than this are split by ribs.'
 
-    infoInp = children.addTextBoxCommandInput('gusset_info', 'Weight', 'Pick at least 2 holes',
+    infoInp = children.addTextBoxCommandInput('gusset_info', 'Weight', 'Pick the tube faces',
                                               2, True)
     infoInp.tooltip = 'Estimated aluminium weight of the plate (bolts not included).'
 
@@ -246,9 +276,43 @@ def _new_group(inputs: adsk.core.CommandInputs, group_id: str, name: str, visibl
     return group.children
 
 
+def _auto_mode(inputs: adsk.core.CommandInputs) -> bool:
+    modeInp = inputs.itemById('gusset_mode')
+    return modeInp is None or modeInp.selectedItem is None or modeInp.selectedItem.name == MODE_AUTO
+
+
+def _apply_mode(inputs: adsk.core.CommandInputs, visible: bool):
+    """Show the Auto (faces) or Manual (holes) pick, and require picks only in the shown one
+    while the gusset groups are shown, so a hidden, empty pick never blocks OK."""
+    auto = _auto_mode(inputs)
+    facesInp   = inputs.itemById('gusset_faces')
+    perPartInp = inputs.itemById('gusset_per_part')
+    holesInp   = inputs.itemById('gusset_holes')
+    if facesInp is not None:
+        facesInp.isVisible = auto
+        facesInp.setSelectionLimits(2 if visible and auto else 0, 2)
+    if perPartInp is not None:
+        perPartInp.isVisible = auto
+    if holesInp is not None:
+        holesInp.isVisible = not auto
+        # No upper limit on holes.
+        holesInp.setSelectionLimits(2 if visible and not auto else 0, 0)
+
+
+def focus_gusset_pick(inputs: adsk.core.CommandInputs):
+    """Put the focus on the shown pick (faces in Auto, holes in Manual), so the next click
+    lands in it, not in a hidden input."""
+    inp = inputs.itemById('gusset_faces' if _auto_mode(inputs) else 'gusset_holes')
+    if inp is not None:
+        inp.hasFocus = True
+
+
 def handle_gusset_input_changed(inputs: adsk.core.CommandInputs):
     """Show the custom thickness box and the bolt options only when they apply. `inputs`
     must be the command's top-level inputs."""
+    group = inputs.itemById('gusset_group')
+    if group is not None:
+        _apply_mode(inputs, group.isVisible)
     thickInp = inputs.itemById('gusset_thickness')
     customThickInp = inputs.itemById('gusset_custom_thickness')
     if thickInp is not None and customThickInp is not None:
@@ -273,14 +337,12 @@ def handle_gusset_input_changed(inputs: adsk.core.CommandInputs):
 
 
 def set_gusset_visible(inputs: adsk.core.CommandInputs, visible: bool):
-    """Show/hide the groups, and require 2 hole picks only while they're shown."""
+    """Show/hide the groups, and require the picks only while they're shown."""
     for group_id in GUSSET_GROUPS:
         group = inputs.itemById(group_id)
         if group is not None:
             group.isVisible = visible
-    holesInp = inputs.itemById('gusset_holes')
-    if holesInp is not None:
-        holesInp.setSelectionLimits(2 if visible else 0, 0)
+    _apply_mode(inputs, visible)
     if visible:
         handle_gusset_input_changed(inputs)
 
@@ -293,11 +355,17 @@ def _thickness_cm(inputs: adsk.core.CommandInputs) -> float:
 
 
 def gusset_inputs_valid(inputs: adsk.core.CommandInputs) -> bool:
-    """For validateInputs: 2+ holes, a positive thickness, a margin that clears the holes."""
-    holesInp  = inputs.itemById('gusset_holes')
+    """For validateInputs: 2 tube faces (Auto) or 2+ holes (Manual), a positive thickness,
+    a margin that clears the holes."""
     marginInp = inputs.itemById('gusset_margin')
-    if holesInp is None or holesInp.selectionCount < 2:
-        return False
+    if _auto_mode(inputs):
+        facesInp = inputs.itemById('gusset_faces')
+        if facesInp is None or facesInp.selectionCount != 2:
+            return False
+    else:
+        holesInp = inputs.itemById('gusset_holes')
+        if holesInp is None or holesInp.selectionCount < 2:
+            return False
     if marginInp is None or marginInp.value < HOLE_R_CM + MIN_EDGE_WALL_CM:
         return False
     lighten = _lighten(inputs)
@@ -354,7 +422,13 @@ def create_gusset(inputs: adsk.core.CommandInputs, is_preview: bool = False) -> 
     """Build the gusset from the dialog. The preview skips constraining and bolts; OK does
     the full build. Pick/setting problems are reported (popup on OK, log in preview) and
     return False."""
-    edges = _selected_edges(inputs.itemById('gusset_holes'))   # read picks first
+    auto = _auto_mode(inputs)
+    # Read every pick first (see LESSONS_LEARNED.md); the faces are turned into hole edges
+    # below, still before any timeline change.
+    faces = _selected_edges(inputs.itemById('gusset_faces')) if auto else []
+    edges = [] if auto else _selected_edges(inputs.itemById('gusset_holes'))
+    perPartInp = inputs.itemById('gusset_per_part')
+    per_part = perPartInp.value if perPartInp is not None else PER_PART_DEFAULT
     jointPointInp = inputs.itemById('gusset_joint_point')
     joint_point = None
     if jointPointInp is not None and jointPointInp.selectionCount > 0:
@@ -371,6 +445,10 @@ def create_gusset(inputs: adsk.core.CommandInputs, is_preview: bool = False) -> 
             bolt = boltInp.selectedItem.name
     info = {}
     try:
+        if auto:
+            if len(faces) != 2:
+                raise GussetError('pick a face on each of the two tubes.')
+            edges = auto_hole_edges(faces[0], faces[1], per_part)
         occ = build_gusset(
             edges,
             thickness_cm=_thickness_cm(inputs),
@@ -701,6 +779,160 @@ def _frames(edges, flip):
             raise GussetError(f'hole {i} is not on the same plane as hole 1. Pick every rim on '
                               'the same side (e.g. all on the outside faces of the tubes).')
     return frames
+
+
+# ---------------------------------------------------------------------------
+# Auto mode: two tube faces -> the hole rims to build on
+# ---------------------------------------------------------------------------
+
+def _in_context(native_edge, face):
+    """`native_edge` as a proxy in `face`'s assembly context (or as is for a root body)."""
+    occ = getattr(face, 'assemblyContext', None)
+    return native_edge.createForAssemblyContext(occ) if occ is not None else native_edge
+
+
+def _world_pt(native_pt, xf):
+    p = native_pt.copy()
+    p.transformBy(xf)
+    return p
+
+
+def _face_outline(face):
+    """(world corner points of the face's outer loop, world unit direction of its longest
+    straight edge = the tube's axis)."""
+    native, xf = _native(face), _world_xform(face)
+    corners, axis, longest = [], None, 0.0
+    for loop in native.loops:
+        if not loop.isOuter:
+            continue
+        for edge in loop.edges:
+            a = _world_pt(edge.startVertex.geometry, xf)
+            b = _world_pt(edge.endVertex.geometry, xf)
+            corners += [a, b]
+            if adsk.core.Line3D.cast(edge.geometry) is not None and a.distanceTo(b) > longest:
+                longest, axis = a.distanceTo(b), a.vectorTo(b)
+    if axis is not None:
+        axis.normalize()
+    return corners, axis
+
+
+def _face_holes(face):
+    """[(world centre, hole rim edge in the face's context)] for the 10-32-ish holes in the
+    face (its inner loops), one per hole."""
+    native = _native(face)
+    holes = []
+    for loop in native.loops:
+        if loop.isOuter:
+            continue
+        for edge in loop.edges:
+            proxy = _in_context(edge, face)
+            centre, _ = _world_circle(proxy)
+            if centre is None:
+                continue
+            circle = (adsk.core.Circle3D.cast(edge.geometry)
+                      or adsk.core.Arc3D.cast(edge.geometry))
+            diam_in = 2 * circle.radius / IN_TO_CM
+            if not PICK_DIAM_RANGE_IN[0] <= diam_in <= PICK_DIAM_RANGE_IN[1]:
+                continue
+            if not any(centre.distanceTo(c) < SAME_POINT_TOL_CM for c, _ in holes):
+                holes.append((centre, proxy))
+    return holes
+
+
+def _row_holes(holes, axis, normal, toward, other_poly, to2d, per_part):
+    """The `per_part` holes of one straight row along `axis`, the ones nearest `other_poly`.
+    The row: one with at least `per_part` holes (stray holes from other features make
+    one-hole "rows"), then the one whose chosen holes are nearest the other face in total;
+    a tie (a face whose rows are equally near) goes to the row nearest `toward`."""
+    across = normal.crossProduct(axis)
+    across.normalize()
+
+    def offset(p):
+        return (p.x * across.x + p.y * across.y + p.z * across.z)
+
+    rows = []                       # [offset, [(centre, edge)]]
+    for hole in sorted(holes, key=lambda h: offset(h[0])):
+        if rows and abs(offset(hole[0]) - rows[-1][0]) < ROW_TOL_CM:
+            rows[-1][1].append(hole)
+        else:
+            rows.append([offset(hole[0]), [hole]])
+    target = offset(toward)
+    longest = max(len(r[1]) for r in rows)
+    need = min(per_part, longest)
+
+    def nearest(row):
+        return sorted(row, key=lambda h: _dist_to_poly(to2d(h[0]), other_poly))[:per_part]
+
+    def score(r):
+        total = sum(_dist_to_poly(to2d(h[0]), other_poly) for h in nearest(r[1]))
+        return (round(total / ROW_TOL_CM), abs(r[0] - target))
+
+    _, row = min((r for r in rows if len(r[1]) >= need), key=score)
+    near = nearest(row)
+    # Back in order along the tube, so the list reads as a row.
+    along = lambda h: h[0].x * axis.x + h[0].y * axis.y + h[0].z * axis.z
+    return sorted(near, key=along)
+
+
+def auto_hole_edges(face_a, face_b, per_part: int = PER_PART_DEFAULT):
+    """Hole rims for a standard gusset joining two tubes: `face_a` / `face_b` are the faces it
+    lies on (one per tube, on one plane). On each face: `per_part` holes of one straight row
+    along the tube -- on a face with two or more rows, the row nearer the other face's middle
+    -- the ones nearest the other face. Returns face A's then face B's edges, ready for
+    build_gusset(). Raises GussetError for faces it can't use."""
+    if face_a is None or face_b is None:
+        raise GussetError('pick a face on each of the two tubes.')
+    if per_part < 1:
+        raise GussetError('Holes per Part must be at least 1.')
+    na = _true_face_normal(_native(face_a))
+    na.transformBy(_world_xform(face_a))
+    na.normalize()
+    nb = _true_face_normal(_native(face_b))
+    nb.transformBy(_world_xform(face_b))
+    nb.normalize()
+    if na.dotProduct(nb) < 1 - 1e-6:
+        raise GussetError('the two faces must face the same way (e.g. both top faces).')
+    corners_a, axis_a = _face_outline(face_a)
+    corners_b, axis_b = _face_outline(face_b)
+    if not corners_a or not corners_b or axis_a is None or axis_b is None:
+        raise GussetError('pick a flat face with straight edges on each tube.')
+    if abs(corners_a[0].vectorTo(corners_b[0]).dotProduct(na)) > COPLANAR_TOL_CM:
+        raise GussetError('the two faces must be on one plane (e.g. the top faces of two '
+                          'tubes that butt together).')
+
+    # A 2D frame on the shared plane, to measure "nearest the other tube".
+    origin, u = corners_a[0], axis_a
+    v = na.crossProduct(u)
+    v.normalize()
+
+    def to2d(p):
+        d = origin.vectorTo(p)
+        return (d.dotProduct(u), d.dotProduct(v))
+
+    def poly(corners):
+        pts = [to2d(p) for p in corners]
+        return [pts[i] for i in _hull(pts)]
+
+    def middle(corners):
+        n = len(corners)
+        return adsk.core.Point3D.create(sum(p.x for p in corners) / n,
+                                        sum(p.y for p in corners) / n,
+                                        sum(p.z for p in corners) / n)
+
+    poly_a, poly_b = poly(corners_a), poly(corners_b)
+    picked = []
+    for label, face, axis, other_poly, other_mid in (
+            ('first', face_a, axis_a, poly_b, middle(corners_b)),
+            ('second', face_b, axis_b, poly_a, middle(corners_a))):
+        holes = _face_holes(face)
+        if not holes:
+            raise GussetError(f'the {label} face has no 10-32 / rivnut holes in it.')
+        row = _row_holes(holes, axis, na, other_mid, other_poly, to2d, per_part)
+        if len(row) < per_part:
+            futil.log(f'PartsGen Gusset: the {label} face\'s hole row has only {len(row)} '
+                      f'holes -- using those')
+        picked += [edge for _, edge in row]
+    return picked
 
 
 def _plane_transform(frames):

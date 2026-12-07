@@ -32,7 +32,7 @@ from .hardware_gen import (PART_HARDWARE, add_hardware_group, create_hardware,
                            _hardware_folder, _hardware_parent)
 from .gusset_gen import (PART_GUSSET, add_gusset_group, set_gusset_visible,
                          gusset_inputs_valid, create_gusset, register_gusset_sync,
-                         unregister_gusset_sync)
+                         unregister_gusset_sync, focus_gusset_pick)
 from .gear_gen import MOTION_GEARS_20DP
 from .chain_gen import MOTION_CHAIN_25, MOTION_CHAIN_35
 from ..CCDistance.CCLine import getCCLineFromEntity
@@ -1273,10 +1273,8 @@ def _refresh_inputs(changed_input: adsk.core.CommandInput):
 
     # Gusset group (shown, it also refreshes its custom-thickness and bolt inputs)
     set_gusset_visible(inputs, part_is_gusset)
-    if part_is_gusset and changed_input.id == 'part_type':
-        gussetHolesInp = inputs.itemById('gusset_holes')
-        if gussetHolesInp is not None:
-            gussetHolesInp.hasFocus = True
+    if part_is_gusset and changed_input.id in ('part_type', 'gusset_mode'):
+        focus_gusset_pick(inputs)
 
     # Length inputs — hidden when Pulley or Belt is selected. Face 1 (a planar face) is
     # only for Tube; Shaft uses Reference Point instead (a point/edge/face pick --

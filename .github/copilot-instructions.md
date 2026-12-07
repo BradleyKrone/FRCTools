@@ -44,7 +44,9 @@ Fusion loads this add-in from its `AddIns/FRCTools` directory and automatically 
 - **`commands/<Name>/resources/`** — `16x16.svg` / `32x32.svg` toolbar icons.
 - **`commands/PartsGen/`** — a multi-tool command whose `entry.py` dispatches to per-part
   generators: `tube_gen.py`, `belt_gen.py`, `chain_gen.py`, `pulley_gen.py`, `sprocket_gen.py`,
-  `shaft_gen.py`, `gusset_gen.py` (Gusset: a sheet-metal plate over picked coplanar holes, 10-32
+  `shaft_gen.py`, `gusset_gen.py` (Gusset: Pick = Auto by default -- click one face on each of two
+  tubes and `auto_hole_edges` picks Holes per Part (3) holes on each, one straight row along the
+  tube nearest the other tube -- or Manual hole picks; a sheet-metal plate over those coplanar holes, 10-32
   clearance holes, optional bolts via `hardware_gen.add_hardware_to_edges` (a Chamfer Head bolt
   countersinks the holes with a chamfer feature, `COUNTERSINKS` / `_countersink`), "Over Rivnuts"
   (lifts the plate by `RIVNUT_FLANGE_IN`, the measured 10-32 rivnut flange), a separate "Add

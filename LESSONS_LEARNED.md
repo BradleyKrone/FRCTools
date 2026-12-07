@@ -22,6 +22,14 @@ session.
 ---
 
 ## Lessons
+### Find the holes in a picked face: walk the NATIVE face's inner loops, re-proxy each rim
+Auto Gusset needed the hole rims of a clicked tube face. **Fix:** `_native(face).loops` (skip `isOuter`), keep
+circular edges by radius, and turn each into a usable pick with `edge.createForAssemblyContext(face.assemblyContext)`
+(root bodies: the edge as is); centres via `_world_circle`. Rows/nearest are plain 2D math on the shared plane.
+Real tube faces carry stray holes from other features: each became a one-hole "row" and won "nearest row", so the
+gusset reached 12" away. Rank rows by hole count >= Holes per Part first, then by distance to the other tube.
+`commands/PartsGen/gusset_gen.py` (`_face_holes`, `auto_hole_edges`)
+
 ### "Execute failed due to reentrancy" toast: don't change dialog inputs in `execute`
 Setting a `TextBoxCommandInput.text` (the gusset Weight row) in `command_execute` logs "API: Command execute
 aborted due to recursion" and shows the toast, though the part still builds. **Fix:** only touch inputs from the
